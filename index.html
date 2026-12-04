@@ -9416,7 +9416,7 @@ function EstoqueView({estoque,movimentos,requests,loggedInUser,isMaster}){
 // ── App Principal ─────────────────────────────────────────────────────────
   // ═══════════════════════════════════════════════════════════════════════════
 // PROBLEMAS DE PRODUÇÃO + LEAD TIME + IMPORTAÇÃO DO SEMÁFORO
-// Cole este bloco INTEIRO logo acima da linha:  function App(){
+// Cole este bloco INTEIRO logo acima da linha: 
 // ═══════════════════════════════════════════════════════════════════════════
 const DIA_MS=86400000;
 const AREAS_PROD=[
@@ -10907,7 +10907,7 @@ function ProblemasProducaoView({vehicles,loggedInUser,isMaster}){
 }
   // ═══════════════════════════════════════════════════════════════════════════
 // RESUMO CARROS — visão única por OS (veículo, lead time, paradas, peças e inspeções)
-// Cole este bloco INTEIRO logo acima da linha:  function App(){
+// Cole este bloco INTEIRO logo acima da linha: 
 // ═══════════════════════════════════════════════════════════════════════════
 const RC_CATS=[['ajuste','Ajuste','#F59E0B'],['martelinho','Martelinho','#DC1F1F'],['pintura','Pintura','#2563EB'],['vidro','Vidro','#0EA5E9'],['outro','Estética','#6B7280'],['instalacaoPecas','Instalação Peças','#10B981']];
 const RC_PECA_FALTANDO=['Pendente','Em Cotação','Comprado'];
@@ -12567,7 +12567,499 @@ const NAV_SECOES=[
   {k:'analises',label:'Análises e Reuniões',keys:['feedbackFinalizacao','feedbackFinalizacaoReuniao','dashboard','resumo']},
 ];
 const navOrdem=(key)=>{let o=0;for(const s of NAV_SECOES){const i=s.keys.indexOf(key);if(i!==-1)return o+i;o+=s.keys.length;}return 999;};
-
+// ═══════════════════════════════════════════════════════════════════════════
+// RESUMO CARROS — visão completa de cada OS (paradas, peças e inspeções)
+// Cole este bloco INTEIRO logo acima da linha:  function App(){
+// ═══════════════════════════════════════════════════════════════════════════
+const CATS_RESUMO=[['ajuste','Ajuste','#F59E0B'],['martelinho','Martelinho','#DC1F1F'],['pintura','Pintura','#2563EB'],['vidro','Vidro','#0EA5E9'],['outro','Estética','#6B7280'],['instalacaoPecas','Instalação Peças','#10B981']];
+const STATUS_PECA_ORDEM=['Pendente','Em Cotação','Comprado','Concluído','Doado'];
+ 
+// Junta tudo o que o portal sabe sobre UMA OS
+function resumoDoCarro(v,pecasPorOS,probPorOS,finPorOS,agora){
+  const os=String(v.os).trim();
+  const entregue=ehEntregueRow(v);
+  const reg={e:v.dataEntrada||null,a:v.dataAT||null,d:v.dataDesmontagem||null,q:v.dataQA||null,s:v.dataEntrega||null};
+  const idxEtapa=etapaAtualDoCarro(reg);
+  const fimRef=(entregue&&reg.s)?reg.s:agora;
+  const diasTotal=reg.e?Math.max(0,(fimRef-reg.e)/DIA_MS):null;
+  const inicioEtapa=[reg.e,reg.a,reg.d,reg.q][idxEtapa];
+  const diasEtapaAtual=(!entregue&&inicioEtapa)?Math.max(0,(agora-inicioEtapa)/DIA_MS):null;
+ 
+  // Paradas de produção
+  const paradas=(probPorOS[os]||[]).slice().sort((a,b)=>String(b.inicio||'').localeCompare(String(a.inicio||'')));
+  const paradasAbertas=paradas.filter(p=>!p.fim);
+  const diasParado=diasUniao(paradas.map(p=>[isoParaMs(p.inicio),p.fim?isoParaMs(p.fim):agora]));
+  const motivos=[...new Set(paradas.map(p=>p.motivo).filter(Boolean))];
+ 
+  // Peças
+  const pecasTodas=pecasPorOS[os]||[];
+  const pecas=pecasTodas.filter(it=>!it.excedente);
+  const pecasExcedentes=pecasTodas.filter(it=>it.excedente);
+  const hoje=new Date();hoje.setHours(0,0,0,0);
+  const faltando=pecas.filter(it=>it.status!=='Concluído'&&it.status!=='Doado');
+  const atrasadas=faltando.filter(it=>it.status==='Comprado'&&it.deliveryDate&&new Date(it.deliveryDate+'T00:00:00')<hoje);
+  const contagemStatus={};
+  STATUS_PECA_ORDEM.forEach(s=>{contagemStatus[s]=0;});
+  pecas.forEach(it=>{const s=it.status||'Pendente';contagemStatus[s]=(contagemStatus[s]||0)+1;});
+ 
+  // Inspeções (a mais recente de cada etapa)
+  const fins=(finPorOS[os]||[]).slice().sort((a,b)=>(b.criadoEm||0)-(a.criadoEm||0));
+  const porEtapa={};
+  ETAPAS_INSPECAO.forEach(et=>{porEtapa[et]=null;});
+  fins.forEach(f=>{
+    const et=etapaOf(f);
+    let total=0,pend=0;
+    const porCat={};
+    CATS_RESUMO.forEach(([k])=>{
+      const arr=f[k]||[];
+      const p=arr.filter(x=>x.status!=='Solucionado').length;
+      total+=arr.length;pend+=p;
+      porCat[k]={total:arr.length,pend:p};
+    });
+    if(!porEtapa[et])porEtapa[et]={fin:f,total,pend,porCat,arquivada:!!f.arquivada};
+  });
+  const infos=Object.values(porEtapa).filter(Boolean);
+  const inspFeitas=infos.length;
+  const inspTotal=infos.reduce((a,i)=>a+i.total,0);
+  const inspPend=infos.reduce((a,i)=>a+i.pend,0);
+ 
+  const temPendencia=paradasAbertas.length>0||faltando.length>0||inspPend>0;
+  return{os,entregue,reg,idxEtapa,diasTotal,diasEtapaAtual,paradas,paradasAbertas,diasParado,motivos,pecas,pecasExcedentes,faltando,atrasadas,contagemStatus,fins,porEtapa,inspFeitas,inspTotal,inspPend,temPendencia};
+}
+ 
+const resumoPill=(txt,bg,fg,bd)=>(
+  <span style={{fontSize:8,fontWeight:800,padding:'3px 9px',borderRadius:999,background:bg,color:fg,border:'1px solid '+bd,whiteSpace:'nowrap'}}>{txt}</span>
+);
+ 
+function ResumoBloco({titulo,icone,cor,children}){
+  return(
+    <div style={{background:'var(--smoke)',border:'1px solid var(--border)',borderTop:'3px solid '+cor,borderRadius:10,padding:'10px 12px',minWidth:0}}>
+      <div style={{display:'flex',alignItems:'center',gap:6,marginBottom:8}}>
+        <Icon name={icone} size={12}/>
+        <span style={{fontSize:8,fontWeight:800,textTransform:'uppercase',letterSpacing:'.08em',color:'var(--muted)'}}>{titulo}</span>
+      </div>
+      {children}
+    </div>
+  );
+}
+ 
+function ResumoCarroCard({v,r,onClick}){
+  const corBorda=r.temPendencia?'var(--red)':'#059669';
+  return(
+    <div onClick={onClick} className="card" style={{cursor:'pointer',borderLeft:'3px solid '+corBorda,overflow:'visible'}}>
+      <div style={{padding:'12px 16px'}}>
+        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,flexWrap:'wrap',marginBottom:10}}>
+          <div style={{display:'flex',alignItems:'center',gap:6,flexWrap:'wrap',minWidth:0}}>
+            <span style={{fontSize:15,fontWeight:800}}>OS #{r.os}</span>
+            <span style={{fontSize:10,fontWeight:700,color:'var(--muted)',textTransform:'uppercase'}}>{v.modelo||'—'}</span>
+            {v.linhaProducao&&<span className="pill" style={{fontSize:8}}>{v.linhaProducao}</span>}
+            {v.etapa&&<span style={{fontSize:8,fontWeight:800,padding:'3px 9px',borderRadius:6,background:'#FFF4E6',border:'1px solid #FFD9A8',color:'#C45E00',textTransform:'uppercase'}}>{v.etapa}</span>}
+            {v.localizacao&&<span style={{fontSize:8,fontWeight:800,padding:'3px 9px',borderRadius:6,background:'#EAF0FF',border:'1px solid #C0D0F5',color:'#1A4EC2',textTransform:'uppercase'}}>{v.localizacao}</span>}
+          </div>
+          <div style={{display:'flex',alignItems:'center',gap:6,flexWrap:'wrap'}}>
+            {r.diasTotal!==null&&<span style={{fontSize:9,fontWeight:800,padding:'3px 10px',borderRadius:999,background:'var(--ink)',color:'#fff'}}>{fmt1(r.diasTotal)} d {r.entregue?'de produção':'na produção'}</span>}
+            {r.temPendencia
+              ?<span style={{fontSize:9,fontWeight:800,padding:'3px 10px',borderRadius:999,background:'var(--red-light)',color:'var(--red)',border:'1px solid #FFBDBD'}}>Com pendências</span>
+              :<span style={{fontSize:9,fontWeight:800,padding:'3px 10px',borderRadius:999,background:'#EDFAF3',color:'#059669',border:'1px solid #AAE6C5'}}>Sem pendências</span>}
+            <Icon name="chevron-right" size={14} style={{color:'var(--muted)'}}/>
+          </div>
+        </div>
+ 
+        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(210px,1fr))',gap:10}}>
+          <ResumoBloco titulo="Paradas" icone="alert-triangle" cor="#DC1F1F">
+            {r.paradas.length===0?(
+              <p style={{fontSize:10,fontWeight:700,color:'var(--muted)',margin:0}}>Nenhuma parada registrada</p>
+            ):(
+              <>
+                <p style={{fontSize:12,fontWeight:800,margin:'0 0 4px'}}>{r.paradas.length} parada{r.paradas.length!==1?'s':''} · {fmt1(r.diasParado)} d parado</p>
+                {r.paradasAbertas.length>0&&<div style={{marginBottom:4}}>{resumoPill(r.paradasAbertas.length+' em aberto','var(--red)','#fff','var(--red)')}</div>}
+                <div style={{display:'flex',gap:4,flexWrap:'wrap'}}>
+                  {r.motivos.slice(0,3).map(m=><span key={m}>{resumoPill(m,'#fff','var(--ink)','var(--border)')}</span>)}
+                  {r.motivos.length>3&&<span style={{fontSize:8,fontWeight:700,color:'var(--muted)'}}>+{r.motivos.length-3}</span>}
+                </div>
+              </>
+            )}
+          </ResumoBloco>
+ 
+          <ResumoBloco titulo="Peças" icone="package" cor="#7C3AED">
+            {r.pecas.length===0?(
+              <p style={{fontSize:10,fontWeight:700,color:'var(--muted)',margin:0}}>Nenhuma peça solicitada</p>
+            ):(
+              <>
+                <p style={{fontSize:12,fontWeight:800,margin:'0 0 4px',color:r.faltando.length>0?'var(--red)':'#059669'}}>{r.faltando.length>0?r.faltando.length+' faltando de '+r.pecas.length:'Todas recebidas ('+r.pecas.length+')'}</p>
+                <div style={{display:'flex',gap:4,flexWrap:'wrap'}}>
+                  {STATUS_PECA_ORDEM.filter(s=>r.contagemStatus[s]>0).map(s=><span key={s}><StatusBadge status={s} orig={s+': '+r.contagemStatus[s]}/></span>)}
+                  {r.atrasadas.length>0&&resumoPill(r.atrasadas.length+' atrasada'+(r.atrasadas.length!==1?'s':''),'var(--red)','#fff','var(--red)')}
+                </div>
+              </>
+            )}
+          </ResumoBloco>
+ 
+          <ResumoBloco titulo="Inspeções" icone="clipboard-check" cor="#0D0D0D">
+            <div style={{display:'flex',gap:4,marginBottom:6}}>
+              {ETAPAS_INSPECAO.map(et=>{
+                const i=r.porEtapa[et];
+                const feito=!!i;
+                const bg=!feito?'#fff':(i.pend>0?'var(--red-light)':'#EDFAF3');
+                const bd=!feito?'var(--border)':(i.pend>0?'#FFBDBD':'#AAE6C5');
+                const fg=!feito?'var(--muted)':(i.pend>0?'var(--red)':'#059669');
+                return(
+                  <div key={et} style={{flex:1,textAlign:'center',padding:'4px 2px',borderRadius:8,background:bg,border:'1px solid '+bd}}>
+                    <p style={{fontSize:7,fontWeight:800,color:'var(--muted)',margin:0}}>{et}</p>
+                    <p style={{fontSize:12,fontWeight:800,color:fg,margin:0}}>{feito?(i.arquivada?'arq.':i.total):'—'}</p>
+                  </div>
+                );
+              })}
+            </div>
+            <p style={{fontSize:9,fontWeight:700,color:'var(--muted)',margin:0}}>{r.inspFeitas}/{ETAPAS_INSPECAO.length} feitas · {r.inspTotal} problema{r.inspTotal!==1?'s':''}{r.inspPend>0?' · '+r.inspPend+' pendente'+(r.inspPend!==1?'s':''):''}</p>
+          </ResumoBloco>
+        </div>
+      </div>
+    </div>
+  );
+}
+ 
+const resumoTituloSecao=(icone,cor,texto,extra)=>(
+  <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,flexWrap:'wrap',margin:'0 0 10px'}}>
+    <div style={{display:'flex',alignItems:'center',gap:8}}>
+      <div style={{width:22,height:22,borderRadius:6,background:cor,display:'flex',alignItems:'center',justifyContent:'center'}}><Icon name={icone} size={12} style={{color:'#fff'}}/></div>
+      <h4 style={{margin:0,fontSize:12,fontWeight:800,textTransform:'uppercase'}}>{texto}</h4>
+    </div>
+    {extra}
+  </div>
+);
+ 
+// Conteúdo do detalhe de uma OS (usado dentro do DetailModal)
+function ResumoCarroDetalhe({v,r,onFoto}){
+  const{reg}=r;
+  const marcos=[['Chegada',reg.e],['AT',reg.a],['Desmontagem',reg.d],['QA',reg.q],['Entrega',reg.s]];
+  return(
+    <div style={{display:'flex',flexDirection:'column',gap:22}}>
+ 
+      {/* Veículo e tempo por etapa */}
+      <div>
+        {resumoTituloSecao('car','var(--ink)','Veículo e tempo por etapa')}
+        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(110px,1fr))',gap:'8px 14px',marginBottom:12}}>
+          {[['Chassi',v.chassi],['Cor',v.cor],['Fabricante',v.fabricante],['Linha',v.linhaProducao],['Etapa',v.etapa],['Localização',v.localizacao],['Cliente',v.cliente],['Parceiro',v.parceiro]].map(([l,val])=>(
+            <div key={l}><p style={{fontSize:7,fontWeight:700,textTransform:'uppercase',color:'var(--muted)',margin:'0 0 2px'}}>{l}</p><p style={{fontSize:10,fontWeight:700,margin:0,textTransform:'uppercase',wordBreak:'break-word'}}>{val||'—'}</p></div>
+          ))}
+        </div>
+        <div style={{display:'flex',gap:6,flexWrap:'wrap',marginBottom:10}}>
+          {marcos.map(([l,ms])=>(
+            <span key={l} style={{fontSize:9,fontWeight:700,padding:'4px 10px',borderRadius:8,background:ms?'var(--smoke)':'#fff',border:'1px solid var(--border)',color:ms?'var(--ink)':'var(--muted)'}}>{l}: {fmtDataCurta(ms)}</span>
+          ))}
+        </div>
+        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(130px,1fr))',gap:8}}>
+          {AREAS_PROD.map((a,i)=>{
+            const dur=duracaoEtapa(reg,i);
+            const atual=!r.entregue&&i===r.idxEtapa&&reg.e;
+            return(
+              <div key={a.k} style={{background:'var(--smoke)',border:'1px solid var(--border)',borderTop:'3px solid '+a.cor,borderRadius:10,padding:'8px 10px'}}>
+                <p style={{fontSize:8,fontWeight:800,textTransform:'uppercase',margin:'0 0 4px'}}>{a.curto}</p>
+                <p style={{fontSize:15,fontWeight:800,margin:0}}>{dur!==null?fmt1(dur)+' d':(atual?fmt1(r.diasEtapaAtual)+' d':'—')}</p>
+                {atual&&dur===null&&<p style={{fontSize:8,fontWeight:700,color:'var(--red)',margin:'2px 0 0'}}>etapa atual (em andamento)</p>}
+              </div>
+            );
+          })}
+        </div>
+        {datasForaDeOrdem({e:reg.e,a:reg.a,d:reg.d,q:reg.q,s:reg.s})&&<p style={{fontSize:9,fontWeight:700,color:'#856A00',margin:'8px 0 0'}}>⚠ As datas das etapas estão fora de ordem — confira a planilha do Semáforo.</p>}
+      </div>
+ 
+      {/* Paradas */}
+      <div>
+        {resumoTituloSecao('alert-triangle','#DC1F1F','Paradas de produção',
+          r.paradas.length>0&&<div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
+            {resumoPill(r.paradas.length+' parada'+(r.paradas.length!==1?'s':''),'var(--smoke)','var(--ink)','var(--border)')}
+            {resumoPill(fmt1(r.diasParado)+' d parado','var(--ink)','#fff','var(--ink)')}
+            {r.paradasAbertas.length>0&&resumoPill(r.paradasAbertas.length+' em aberto','var(--red)','#fff','var(--red)')}
+          </div>
+        )}
+        {r.paradas.length===0?(
+          <p style={{fontSize:10,color:'var(--muted)',margin:0}}>Nenhuma parada foi lançada para esta OS.</p>
+        ):(
+          <div style={{display:'flex',flexDirection:'column',gap:8}}>
+            {r.paradas.map(p=><ProblemaCard key={p.id} p={p} onFoto={onFoto} compacto/>)}
+          </div>
+        )}
+      </div>
+ 
+      {/* Peças */}
+      <div>
+        {resumoTituloSecao('package','#7C3AED','Peças',
+          r.pecas.length>0&&<div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
+            {resumoPill(r.pecas.length+' peça'+(r.pecas.length!==1?'s':''),'var(--smoke)','var(--ink)','var(--border)')}
+            {r.faltando.length>0&&resumoPill(r.faltando.length+' faltando','var(--red)','#fff','var(--red)')}
+            {r.atrasadas.length>0&&resumoPill(r.atrasadas.length+' atrasada'+(r.atrasadas.length!==1?'s':''),'#FFFBE6','#856A00','#FFE680')}
+          </div>
+        )}
+        {r.pecas.length===0?(
+          <p style={{fontSize:10,color:'var(--muted)',margin:0}}>Nenhuma peça foi solicitada para esta OS.</p>
+        ):(
+          <div style={{display:'flex',flexDirection:'column',gap:6}}>
+            {r.pecas.map((it,i)=>{
+              const atras=r.atrasadas.includes(it);
+              return(
+                <div key={i} style={{display:'flex',gap:10,alignItems:'flex-start',padding:'8px 10px',borderRadius:10,border:'1px solid '+(atras?'#FFE680':'var(--border)'),background:atras?'#FFFBE6':'var(--smoke)'}}>
+                  {it.photo?<img src={it.photo} alt="Peça" style={{width:38,height:38,borderRadius:8,objectFit:'cover',flexShrink:0}}/>:<div style={{width:38,height:38,borderRadius:8,background:'#fff',border:'1px solid var(--border)',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0}}><Icon name="package" size={15}/></div>}
+                  <div style={{flex:1,minWidth:0}}>
+                    <div style={{display:'flex',alignItems:'center',gap:6,flexWrap:'wrap',marginBottom:3}}>
+                      <span style={{fontSize:11,fontWeight:800,textTransform:'uppercase'}}>{it.description||'(sem descrição)'}</span>
+                      <StatusBadge status={it.status||'Pendente'} orig={it.statusOriginal}/>
+                      <span style={{fontSize:8,background:'rgba(0,0,0,.06)',padding:'1px 6px',borderRadius:4,fontWeight:700,color:'var(--muted)'}}>×{it.quantity}</span>
+                      {atras&&resumoPill('Atrasada','var(--red)','#fff','var(--red)')}
+                    </div>
+                    <div style={{display:'flex',gap:8,flexWrap:'wrap',fontSize:9,color:'var(--muted)',fontWeight:600}}>
+                      <span>{it._responsavel||'—'}{it._timestamp?' · '+new Date(it._timestamp).toLocaleDateString('pt-BR'):''}</span>
+                      {it.supplier&&<span>· {it.supplier}</span>}
+                      {it.deliveryDate&&(it.status==='Em Cotação'||it.status==='Comprado')&&<span>· Prazo: {new Date(it.deliveryDate+'T00:00:00').toLocaleDateString('pt-BR')}</span>}
+                      {it.actualDeliveryDate&&<span style={{color:'#059669',fontWeight:800}}>· Entregue: {new Date(it.actualDeliveryDate+'T00:00:00').toLocaleDateString('pt-BR')}</span>}
+                      {it.receivedFrom&&<span>· Recebida da OS #{it.receivedFrom}</span>}
+                      {it.recebidoDoEstoque&&<span>· Recebida do estoque</span>}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {r.pecasExcedentes.length>0&&(
+          <p style={{fontSize:9,fontWeight:700,color:'var(--red)',margin:'8px 0 0'}}>{r.pecasExcedentes.length} peça(s) marcada(s) como excedente(s) (aguardando decisão do Master) não entram na contagem acima.</p>
+        )}
+      </div>
+ 
+      {/* Inspeções */}
+      <div>
+        {resumoTituloSecao('clipboard-check','#0D0D0D','Inspeções',
+          <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
+            {resumoPill(r.inspFeitas+'/'+ETAPAS_INSPECAO.length+' feitas','var(--smoke)','var(--ink)','var(--border)')}
+            {resumoPill(r.inspTotal+' problema'+(r.inspTotal!==1?'s':''),'var(--ink)','#fff','var(--ink)')}
+            {r.inspPend>0&&resumoPill(r.inspPend+' pendente'+(r.inspPend!==1?'s':''),'var(--red)','#fff','var(--red)')}
+          </div>
+        )}
+        <div style={{display:'grid',gridTemplateColumns:'repeat('+ETAPAS_INSPECAO.length+',1fr)',gap:6,marginBottom:12}}>
+          {ETAPAS_INSPECAO.map(et=>{
+            const i=r.porEtapa[et];
+            const feito=!!i;
+            return(
+              <div key={et} style={{textAlign:'center',padding:'8px 4px',borderRadius:10,background:!feito?'#fff':(i.pend>0?'var(--red-light)':'#EDFAF3'),border:'1px solid '+(!feito?'var(--border)':(i.pend>0?'#FFBDBD':'#AAE6C5'))}}>
+                <p style={{fontSize:8,fontWeight:800,textTransform:'uppercase',color:'var(--muted)',margin:'0 0 2px'}}>{et}</p>
+                <p style={{fontSize:16,fontWeight:800,margin:0,color:!feito?'var(--muted)':(i.pend>0?'var(--red)':'#059669')}}>{feito?(i.arquivada?'arq.':i.total):'—'}</p>
+                <p style={{fontSize:7,fontWeight:700,color:'var(--muted)',margin:0}}>{feito?(i.arquivada?'arquivada':'problema'+(i.total!==1?'s':'')):'não feita'}</p>
+              </div>
+            );
+          })}
+        </div>
+        {r.fins.length===0?(
+          <p style={{fontSize:10,color:'var(--muted)',margin:0}}>Nenhuma inspeção foi registrada para esta OS.</p>
+        ):(
+          <div style={{display:'flex',flexDirection:'column',gap:10}}>
+            {r.fins.map(f=>{
+              const probs=[];
+              CATS_RESUMO.forEach(([k,label,cor])=>(f[k]||[]).forEach(p=>probs.push({label,cor,...p})));
+              const pend=probs.filter(p=>p.status!=='Solucionado').length;
+              return(
+                <div key={f.id} style={{border:'1px solid var(--border)',borderRadius:12,padding:12,background:'#fff'}}>
+                  <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,flexWrap:'wrap',marginBottom:probs.length?8:0}}>
+                    <div style={{display:'flex',alignItems:'center',gap:6,flexWrap:'wrap'}}>
+                      <span style={{fontSize:8,fontWeight:800,padding:'3px 10px',borderRadius:999,background:'var(--ink)',color:'#fff'}}>{etapaOf(f)}</span>
+                      <span style={{fontSize:9,fontWeight:700,color:'var(--muted)'}}>por {f.criadoPor||'—'}{f.criadoEm?' em '+new Date(f.criadoEm).toLocaleDateString('pt-BR'):''}</span>
+                      {f.arquivada&&resumoPill('Arquivada','#EAF0FF','#1A4EC2','#C0D0F5')}
+                    </div>
+                    {!f.arquivada&&<span style={{fontSize:9,fontWeight:800,padding:'3px 10px',borderRadius:999,background:pend>0?'var(--red-light)':'#EDFAF3',color:pend>0?'var(--red)':'#059669',border:'1px solid '+(pend>0?'#FFBDBD':'#AAE6C5')}}>{probs.length} problema{probs.length!==1?'s':''}{pend>0?' · '+pend+' pendente'+(pend!==1?'s':''):' · tudo solucionado'}</span>}
+                  </div>
+                  {f.arquivada&&<p style={{fontSize:9,color:'var(--muted)',margin:0}}>Os detalhes desta inspeção foram arquivados (PDF disponível em Inspeção → Histórico).</p>}
+                  {probs.length>0&&(
+                    <div style={{display:'flex',flexDirection:'column',gap:5}}>
+                      {probs.map((p,i)=>(
+                        <div key={i} style={{display:'flex',alignItems:'center',gap:8,padding:'6px 10px',background:p.status==='Solucionado'?'#F0FBF5':'var(--smoke)',border:'1px solid '+(p.status==='Solucionado'?'#AAE6C5':'var(--border)'),borderRadius:8}}>
+                          <span style={{fontSize:8,fontWeight:800,padding:'2px 7px',borderRadius:5,background:p.cor+'18',color:p.cor,border:'1px solid '+p.cor+'55',flexShrink:0}}>{p.label}</span>
+                          {p.defeito&&<span style={{fontSize:8,fontWeight:800,padding:'2px 7px',borderRadius:999,background:'var(--ink)',color:'#fff',flexShrink:0}}>{p.defeito==='OUTRO'&&p.defeitoOutro?'OUTRO: '+p.defeitoOutro:p.defeito}</span>}
+                          <span style={{fontSize:10,fontWeight:600,flex:1,minWidth:0}}>{p.descricao||'(sem descrição)'}</span>
+                          {p.status==='Solucionado'&&<Icon name="check-circle" size={13} style={{color:'#059669',flexShrink:0}}/>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+ 
+function ResumoCarrosView({vehicles,requests}){
+  const{data:problemas,loading:probLoad}=useFirestore('problemasProducao');
+  const{data:finalizacoes,loading:finLoad}=useFirestore('finalizacoes');
+  const[busca,setBusca]=useState('');
+  const[fSit,setFSit]=useState('todos');
+  const[fLinha,setFLinha]=useState('');
+  const[limite,setLimite]=useState(40);
+  const[aberto,setAberto]=useState(null);
+  const[foto,setFoto]=useState(null);
+  useEffect(()=>{setLimite(40);},[busca,fSit,fLinha]);
+ 
+  const pecasPorOS=useMemo(()=>{
+    const acc={};
+    (requests||[]).forEach(req=>{
+      const k=String(req.os||'').trim();if(!k)return;
+      if(!acc[k])acc[k]={seen:new Set(),items:[]};
+      (req.items||[]).forEach(it=>{
+        const key=it.id||it.description;
+        if(acc[k].seen.has(key))return;
+        acc[k].seen.add(key);
+        acc[k].items.push({...it,_responsavel:req.responsavel,_timestamp:req.timestamp});
+      });
+    });
+    const map={};Object.entries(acc).forEach(([k,val])=>{map[k]=val.items;});
+    return map;
+  },[requests]);
+ 
+  const probPorOS=useMemo(()=>{
+    const m={};(problemas||[]).forEach(p=>{const k=String(p.os||'').trim();if(k)(m[k]=m[k]||[]).push(p);});return m;
+  },[problemas]);
+ 
+  const finPorOS=useMemo(()=>{
+    const m={};(finalizacoes||[]).forEach(f=>{const k=String(f.os||'').trim();if(k)(m[k]=m[k]||[]).push(f);});return m;
+  },[finalizacoes]);
+ 
+  const resumos=useMemo(()=>{
+    const agora=Date.now();
+    return(vehicles||[]).filter(v=>String(v.os||'').trim()).map(v=>({v,r:resumoDoCarro(v,pecasPorOS,probPorOS,finPorOS,agora)}));
+  },[vehicles,pecasPorOS,probPorOS,finPorOS]);
+ 
+  const linhas=useMemo(()=>[...new Set((vehicles||[]).map(v=>String(v.linhaProducao||'').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'pt-BR',{numeric:true})),[vehicles]);
+ 
+  const kpis=useMemo(()=>({
+    total:resumos.length,
+    andamento:resumos.filter(x=>!x.r.entregue).length,
+    parados:resumos.filter(x=>x.r.paradasAbertas.length>0).length,
+    faltaPeca:resumos.filter(x=>x.r.faltando.length>0).length,
+    inspPend:resumos.filter(x=>x.r.inspPend>0).length,
+  }),[resumos]);
+ 
+  const filtrados=useMemo(()=>{
+    const t=busca.trim().toLowerCase();
+    return resumos.filter(({v,r})=>{
+      if(t&&!(String(v.os).toLowerCase().includes(t)||String(v.modelo||'').toLowerCase().includes(t)||String(v.chassi||'').toLowerCase().includes(t)||String(v.cliente||'').toLowerCase().includes(t)))return false;
+      if(fLinha&&String(v.linhaProducao||'').trim()!==fLinha)return false;
+      if(fSit==='andamento')return !r.entregue;
+      if(fSit==='entregues')return r.entregue;
+      if(fSit==='pendencias')return r.temPendencia;
+      if(fSit==='parados')return r.paradasAbertas.length>0;
+      if(fSit==='faltaPeca')return r.faltando.length>0;
+      if(fSit==='inspPend')return r.inspPend>0;
+      return true;
+    }).sort((a,b)=>String(b.v.os).localeCompare(String(a.v.os),undefined,{numeric:true}));
+  },[resumos,busca,fSit,fLinha]);
+ 
+  const exportarCSV=()=>{
+    const c=(x)=>'"'+String(x==null?'':x).replace(/"/g,'""')+'"';
+    const cab=['OS','Modelo','Chassi','Linha','Etapa','Localização','Entrada','Entrega','Dias na produção','Paradas','Dias parado','Paradas em aberto','Motivos das paradas','Peças','Peças faltando','Peças atrasadas',...ETAPAS_INSPECAO.map(et=>'Problemas '+et),'Problemas pendentes (inspeções)'];
+    const rows=[cab.map(c).join(';')];
+    filtrados.forEach(({v,r})=>{
+      rows.push([
+        r.os,v.modelo||'',v.chassi||'',v.linhaProducao||'',v.etapa||'',v.localizacao||'',
+        r.reg.e?new Date(r.reg.e).toLocaleDateString('pt-BR'):'',r.reg.s?new Date(r.reg.s).toLocaleDateString('pt-BR'):'',
+        r.diasTotal!==null?Math.round(r.diasTotal):'',
+        r.paradas.length,Math.round(r.diasParado),r.paradasAbertas.length,r.motivos.join(' | '),
+        r.pecas.length,r.faltando.length,r.atrasadas.length,
+        ...ETAPAS_INSPECAO.map(et=>{const i=r.porEtapa[et];return i?(i.arquivada?'arquivada':i.total):'não feita';}),
+        r.inspPend,
+      ].map(c).join(';'));
+    });
+    const blob=new Blob(['\uFEFF'+rows.join('\r\n')],{type:'text/csv;charset=utf-8;'});
+    const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+    a.download='Resumo_Carros_'+new Date().toLocaleDateString('pt-BR').replace(/\//g,'-')+'.csv';a.click();
+  };
+ 
+  if(probLoad||finLoad)return<Skeleton/>;
+ 
+  const itemAberto=aberto?resumos.find(x=>String(x.v.os).trim()===aberto):null;
+  const cards=[
+    {k:'todos',label:'Total de carros',v:kpis.total,icon:'car',dark:true},
+    {k:'andamento',label:'Em andamento',v:kpis.andamento,icon:'factory'},
+    {k:'parados',label:'Com parada em aberto',v:kpis.parados,icon:'alert-triangle',red:true},
+    {k:'faltaPeca',label:'Faltando peça',v:kpis.faltaPeca,icon:'package'},
+    {k:'inspPend',label:'Inspeção com pendência',v:kpis.inspPend,icon:'clipboard-check'},
+  ];
+ 
+  return(
+    <div className="fade-up" style={{paddingBottom:40}}>
+      <div style={{marginBottom:16}}>
+        <p style={{fontSize:9,fontWeight:800,textTransform:'uppercase',letterSpacing:'.15em',color:'var(--red)',marginBottom:4}}>Visão por OS</p>
+        <div style={{display:'flex',alignItems:'center',gap:10,flexWrap:'wrap',margin:0}}>
+          <h2 style={{fontSize:30,fontWeight:800,margin:0,letterSpacing:'-.02em'}}>Resumo Carros</h2>
+          <LastUpdateBadge/>
+        </div>
+        <p style={{fontSize:10,color:'var(--muted)',fontWeight:600,margin:'6px 0 0'}}>Tudo o que o portal sabe de cada carro em um só lugar: paradas, peças e inspeções. Clique em um carro para ver o detalhe.</p>
+      </div>
+ 
+      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))',gap:10,marginBottom:16}}>
+        {cards.map(k=>(
+          <div key={k.k} onClick={()=>setFSit(fSit===k.k?'todos':k.k)} style={{cursor:'pointer',background:k.dark?'var(--ink)':k.red?'var(--red)':'var(--smoke)',color:k.dark||k.red?'#fff':'var(--ink)',borderRadius:14,padding:'16px 18px',border:fSit===k.k?'2px solid var(--red)':((!k.dark&&!k.red)?'1.5px solid var(--border)':'2px solid transparent')}}>
+            <div style={{width:28,height:28,borderRadius:7,background:k.dark||k.red?'rgba(255,255,255,.12)':'var(--border)',display:'flex',alignItems:'center',justifyContent:'center',marginBottom:10}}><Icon name={k.icon} size={14}/></div>
+            <p style={{fontSize:28,fontWeight:800,lineHeight:1,margin:0}}>{k.v}</p>
+            <p style={{fontSize:8,fontWeight:800,textTransform:'uppercase',letterSpacing:'.08em',marginTop:5,opacity:.7}}>{k.label}</p>
+          </div>
+        ))}
+      </div>
+ 
+      <div style={{display:'flex',gap:8,flexWrap:'wrap',alignItems:'center',marginBottom:12}}>
+        <div style={{position:'relative',flex:1,minWidth:200}}>
+          <input type="text" placeholder="Buscar OS / Modelo / Chassi / Cliente..." value={busca} onChange={e=>setBusca(e.target.value)} className="input" style={{paddingLeft:36,fontSize:11}}/>
+          <div style={{position:'absolute',left:11,top:'50%',transform:'translateY(-50%)',color:'var(--muted)'}}><Icon name="search" size={14}/></div>
+        </div>
+        <select value={fLinha} onChange={e=>setFLinha(e.target.value)} className="input" style={{width:'auto',padding:'8px 14px',fontSize:10,fontWeight:700,appearance:'auto'}}>
+          <option value="">Todas as linhas</option>
+          {linhas.map(l=><option key={l} value={l}>{l}</option>)}
+        </select>
+        <button onClick={exportarCSV} style={{display:'flex',alignItems:'center',gap:6,padding:'9px 14px',background:'#059669',color:'#fff',border:'none',borderRadius:8,fontSize:9,fontWeight:800,textTransform:'uppercase',cursor:'pointer',fontFamily:'Plus Jakarta Sans,sans-serif'}}><Icon name="file-text" size={13}/> Excel</button>
+      </div>
+ 
+      <div style={{display:'flex',gap:3,background:'var(--smoke)',padding:4,borderRadius:12,border:'1px solid var(--border)',overflowX:'auto',marginBottom:14,WebkitOverflowScrolling:'touch'}}>
+        {[{k:'todos',l:'Todos'},{k:'andamento',l:'Em andamento'},{k:'entregues',l:'Entregues'},{k:'pendencias',l:'Com pendências'},{k:'parados',l:'Parados'},{k:'faltaPeca',l:'Faltando peça'},{k:'inspPend',l:'Inspeção pendente'}].map(t=>(
+          <button key={t.k} onClick={()=>setFSit(t.k)} style={{padding:'7px 14px',borderRadius:9,fontSize:9,fontWeight:800,textTransform:'uppercase',whiteSpace:'nowrap',border:'none',cursor:'pointer',letterSpacing:'.06em',fontFamily:'Plus Jakarta Sans,sans-serif',background:fSit===t.k?'#fff':'transparent',color:fSit===t.k?'var(--red)':'var(--muted)',boxShadow:fSit===t.k?'0 2px 8px rgba(0,0,0,.08)':'none'}}>{t.l}</button>
+        ))}
+      </div>
+ 
+      <p style={{fontSize:9,fontWeight:700,color:'var(--muted)',margin:'0 0 10px'}}>{filtrados.length} carro{filtrados.length!==1?'s':''} encontrado{filtrados.length!==1?'s':''}</p>
+ 
+      {filtrados.length===0?(
+        <div style={{padding:'56px 20px',textAlign:'center',background:'#fff',borderRadius:16,border:'1.5px dashed var(--border)'}}>
+          <Icon name="car" size={30} style={{margin:'0 auto 10px',display:'block',color:'var(--muted)'}}/>
+          <p style={{fontSize:9,fontWeight:800,textTransform:'uppercase',color:'var(--muted)',margin:0}}>Nenhum carro encontrado com esses filtros</p>
+        </div>
+      ):(
+        <div style={{display:'flex',flexDirection:'column',gap:10}}>
+          {filtrados.slice(0,limite).map(({v,r})=><ResumoCarroCard key={r.os} v={v} r={r} onClick={()=>setAberto(r.os)}/>)}
+          {filtrados.length>limite&&(
+            <button onClick={()=>setLimite(l=>l+40)} className="btn-ghost" style={{width:'100%'}}>Mostrar mais ({filtrados.length-limite} restantes)</button>
+          )}
+        </div>
+      )}
+ 
+      {itemAberto&&(
+        <DetailModal
+          title={'OS #'+itemAberto.r.os+' — '+(itemAberto.v.modelo||'—')}
+          subtitle={[itemAberto.v.chassi,itemAberto.v.linhaProducao,itemAberto.v.etapa].filter(Boolean).join(' · ')}
+          onClose={()=>setAberto(null)}
+        >
+          <ResumoCarroDetalhe v={itemAberto.v} r={itemAberto.r} onFoto={setFoto}/>
+        </DetailModal>
+      )}
+ 
+      {foto&&ReactDOM.createPortal((
+        <div onClick={()=>setFoto(null)} style={{position:'fixed',inset:0,zIndex:1000,background:'rgba(0,0,0,.92)',display:'flex',alignItems:'center',justifyContent:'center',padding:16,cursor:'zoom-out'}}>
+          <img src={foto} alt="Foto ampliada" style={{maxWidth:'100%',maxHeight:'100%',borderRadius:12}}/>
+        </div>
+      ),document.body)}
+    </div>
+  );
+}
+ 
 function App(){
   const[user,setUser]=useState(null);
   const[loggedIn,setLoggedIn]=useState(()=>{try{const s=localStorage.getItem('vrz_session');return s?JSON.parse(s):null;}catch(e){return null;}});
