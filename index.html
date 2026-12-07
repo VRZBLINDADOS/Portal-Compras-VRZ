@@ -10267,6 +10267,92 @@ function buildLeadTimeSimPDF(periodoTxt,resumo,meses,problemasPorOS,problemas){
   for(let p=1;p<=total;p++){doc.setPage(p);doc.setFont('helvetica','normal');doc.setFontSize(7);doc.setTextColor(120,120,120);doc.text(`Página ${p} de ${total}`,200,291,{align:'right'});}
   return doc;
 }
+// ── PDF da lista de Lançamentos (Todos / Em aberto / Resolvidos) com contador de dias ──
+function buildListaProblemasPDF(titulo,subtitulo,lista){
+  const{jsPDF}=window.jspdf;const doc=new jsPDF();
+  const agora=Date.now(),M=10,LIM=280;let y=15;
+  const dataBR=(iso)=>iso?new Date(iso+'T00:00:00').toLocaleDateString('pt-BR'):'—';
+  const diasInt=(p)=>{const ini=isoParaMs(p.inicio);if(!ini)return 0;const fim=p.fim?isoParaMs(p.fim):agora;return Math.max(0,Math.floor((fim-ini)/DIA_MS));};
+  const txt=(t,x,yy,o={})=>{
+    doc.setFont('helvetica',o.bold?'bold':'normal');doc.setFontSize(o.size||8);
+    const c=o.cor||[0,0,0];doc.setTextColor(c[0],c[1],c[2]);
+    doc.text(String(t),x,yy,o.align?{align:o.align}:undefined);
+  };
+  const plural=(n)=>n+(n===1?' DIA':' DIAS');
+
+  // cabeçalho
+  doc.setFillColor(13,13,13);doc.rect(0,0,210,30,'F');
+  doc.setTextColor(255,255,255);doc.setFont('helvetica','bold');doc.setFontSize(15);
+  doc.text(String(titulo),M,14);
+  doc.setFont('helvetica','normal');doc.setFontSize(8);
+  doc.text(`${subtitulo}  ·  Gerado em ${new Date().toLocaleString('pt-BR')}`,M,23);
+  y=40;
+
+  // resumo
+  const abertos=lista.filter(p=>!p.fim),resolvidos=lista.filter(p=>p.fim);
+  const diasAb=abertos.map(diasInt);
+  const media=diasAb.length?diasAb.reduce((a,b)=>a+b,0)/diasAb.length:null;
+  const maisAntigo=diasAb.length?Math.max(...diasAb):null;
+  const cards=[
+    [lista.length,'TOTAL LISTADO'],
+    [abertos.length,'EM ABERTO'],
+    [resolvidos.length,'RESOLVIDOS'],
+    [media!==null?fmt1(media)+' d':'—','MÉDIA DOS ABERTOS'],
+    [maisAntigo!==null?maisAntigo+' d':'—','MAIS ANTIGO ABERTO'],
+  ];
+  const cw=35,gap=3.75;
+  cards.forEach(([v,l],i)=>{
+    const x=M+i*(cw+gap);
+    doc.setFillColor(i===1?192:245,i===1?0:242,i===1?0:240);doc.rect(x,y,cw,18,'F');
+    const c=i===1?[255,255,255]:[0,0,0];
+    txt(v,x+3,y+8,{bold:true,size:13,cor:c});
+    txt(l,x+3,y+14,{bold:true,size:6,cor:i===1?[255,255,255]:[90,90,90]});
+  });
+  y+=26;
+
+  if(!lista.length){
+    txt('Nenhum problema encontrado para este filtro.',M,y,{size:10,cor:[110,110,110]});
+  }
+
+  lista.forEach(p=>{
+    const aberto=!p.fim;
+    const d=diasInt(p);
+    const area=AREAS_PROD.find(a=>a.k===p.area);
+    const etiqueta=aberto?(d===0?'ABERTO HOJE':'ABERTO HÁ '+plural(d)):(d===0?'RESOLVIDO NO MESMO DIA':'RESOLVIDO EM '+plural(d));
+    const meta=`Aberto em ${dataBR(p.inicio)}${p.fim?'  ·  Solução em '+dataBR(p.fim):''}  ·  ${area?area.label:'—'}  ·  ${p.motivo||'—'}`;
+    doc.setFont('helvetica','normal');doc.setFontSize(7.5);
+    const lMeta=doc.splitTextToSize(meta,184);
+    const lDesc=p.descricao?doc.splitTextToSize('Descrição: '+p.descricao,184):[];
+    const lRes=p.comoResolveu?doc.splitTextToSize('Como resolveu: '+p.comoResolveu,184):[];
+    const h=4+7+lMeta.length*3.6+lDesc.length*3.6+lRes.length*3.6+4.5+2;
+    if(y+h>LIM){doc.addPage();y=15;}
+    // fundo e faixa lateral
+    if(aberto)doc.setFillColor(255,246,238);else doc.setFillColor(240,251,245);
+    doc.rect(M-2,y,194,h,'F');
+    if(aberto)doc.setFillColor(220,31,31);else doc.setFillColor(5,150,105);
+    doc.rect(M-2,y,1.8,h,'F');
+    // título + etiqueta com os dias
+    let yy=y+6;
+    txt(`OS #${p.os}  -  ${p.vehicleData?.modelo||'—'}`,M+2,yy,{bold:true,size:10});
+    doc.setFillColor(aberto?220:5,aberto?31:150,aberto?31:105);
+    doc.rect(150,yy-4.6,50,6.4,'F');
+    txt(etiqueta,175,yy,{bold:true,size:7.5,cor:[255,255,255],align:'center'});
+    yy+=5;
+    doc.setFont('helvetica','normal');doc.setFontSize(7.5);doc.setTextColor(60,60,60);
+    lMeta.forEach(l=>{doc.text(l,M+2,yy);yy+=3.6;});
+    doc.setTextColor(0,0,0);
+    lDesc.forEach(l=>{doc.text(l,M+2,yy);yy+=3.6;});
+    doc.setTextColor(10,107,52);
+    lRes.forEach(l=>{doc.text(l,M+2,yy);yy+=3.6;});
+    txt(`Lançado por ${p.criadoPor||'—'}`,M+2,yy+0.5,{size:6.5,cor:[130,130,130]});
+    y+=h+3;
+  });
+
+  const total=doc.internal.getNumberOfPages();
+  for(let pg=1;pg<=total;pg++){doc.setPage(pg);doc.setFont('helvetica','normal');doc.setFontSize(7);doc.setTextColor(120,120,120);doc.text(`Página ${pg} de ${total}`,200,291,{align:'right'});}
+  return doc;
+}
+
 function ProblemasProducaoView({vehicles,loggedInUser,isMaster}){
   const{data:base,loading:baseLoad}=useFirestore('leadTimeBase');
   const{data:problemas,loading:probLoad}=useFirestore('problemasProducao');
@@ -10495,7 +10581,14 @@ function ProblemasProducaoView({vehicles,loggedInUser,isMaster}){
   if(baseLoad||probLoad)return<Skeleton/>;
 
   // ── Conteúdo do modal de detalhe ──
-    const exportarPDFProblemas=(titulo,sub,itens)=>{
+      const exportarPDFLista=()=>{
+    try{
+      const nomeStatus=fStatus==='abertos'?'Em Aberto':fStatus==='resolvidos'?'Resolvidos':'Todos';
+      const doc=buildListaProblemasPDF('PROBLEMAS DE PRODUÇÃO - '+nomeStatus.toUpperCase(),listaFiltrada.length+' problema(s)',listaFiltrada);
+      doc.save('Problemas_Producao_'+nomeStatus.replace(/ /g,'_')+'_'+new Date().toLocaleDateString('pt-BR').replace(/\//g,'-')+'.pdf');
+    }catch(e){alert('Erro ao gerar PDF: '+e.message);}
+  };
+  const exportarPDFProblemas=(titulo,sub,itens)=>{
     try{buildProblemasPDF(titulo,sub,itens).save('Problemas_Producao_'+String(titulo).normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-zA-Z0-9]+/g,'_').replace(/^_+|_+$/g,'')+'.pdf');}
     catch(e){alert('Erro ao gerar PDF: '+e.message);}
   };
@@ -10746,7 +10839,8 @@ function ProblemasProducaoView({vehicles,loggedInUser,isMaster}){
               <input type="text" placeholder="Buscar OS / Modelo / Descrição..." value={busca} onChange={e=>setBusca(e.target.value)} className="input" style={{paddingLeft:36,fontSize:11}}/>
               <div style={{position:'absolute',left:11,top:'50%',transform:'translateY(-50%)',color:'var(--muted)'}}><Icon name="search" size={14}/></div>
             </div>
-            <button onClick={exportarCSV} style={{display:'flex',alignItems:'center',gap:6,padding:'9px 14px',background:'#059669',color:'#fff',border:'none',borderRadius:8,fontSize:9,fontWeight:800,textTransform:'uppercase',cursor:'pointer',fontFamily:'Plus Jakarta Sans,sans-serif'}}><Icon name="file-text" size={13}/> Excel</button>
+            <button onClick={exportarPDFLista} style={{display:'flex',alignItems:'center',gap:6,padding:'9px 14px',background:'#2563EB',color:'#fff',border:'none',borderRadius:8,fontSize:9,fontWeight:800,textTransform:'uppercase',cursor:'pointer',fontFamily:'Plus Jakarta Sans,sans-serif'}}><Icon name="file-down" size={13}/> PDF</button>
+          <button onClick={exportarCSV} style={{display:'flex',alignItems:'center',gap:6,padding:'9px 14px',background:'#059669',color:'#fff',border:'none',borderRadius:8,fontSize:9,fontWeight:800,textTransform:'uppercase',cursor:'pointer',fontFamily:'Plus Jakarta Sans,sans-serif'}}><Icon name="file-text" size={13}/> Excel</button>
           </div>
           {listaFiltrada.length===0?(
             <div style={{padding:'56px 20px',textAlign:'center',background:'#fff',borderRadius:16,border:'1.5px dashed var(--border)'}}>
