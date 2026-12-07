@@ -9428,6 +9428,7 @@ const AREAS_PROD=[
 const MOTIVOS_PROD=['Mão de obra','Peças','Atraso do fornecedor','Garantia','Falta de linha','Falta de material','Financeiro / pagamento','Risco / quebra','Tempo de processo','Problema Elétrico','Desenvolvimento','Erro Produção','Não Saiu AT','Outro'];
 const MESES_ABREV=['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
 const MAX_FOTOS_PROBLEMA=4;
+const INICIO_MEDICAO_PARADAS='2026-10-26'; // última semana de outubro/2026: quando os problemas começaram a ser lançados
 
 // ── Helpers de data / número ───────────────────────────────────────────────
 function normHeader(s){return String(s==null?'':s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim().toUpperCase();}
@@ -9473,12 +9474,13 @@ const COLS_SEMAFORO={
   dataEntrada:'DATA ENTRADA',dataDesmontagem:'DATA DESMONTAGEM',dataQA:'DATA QA',dataKitVidro:'DATA KIT VIDRO',dataOpaco:'DATA OPACO',dataAT:'DATA AT',
   db:'DB',etapa:'ETAPA',localizacao:'LOCALIZACAO',linhaProducao:'LINHA PRODUCAO',observacoes:'OBSERVACOES',dataEntrega:'DATA ENTREGA',
 };
-const CAMPOS_DATA_SEMAFORO=['dataEntrada','dataDesmontagem','dataQA','dataAT','dataEntrega','dataKitVidro'];
+const CAMPOS_DATA_SEMAFORO=['dataEntrada','dataDesmontagem','dataQA','dataAT','dataEntrega','dataKitVidro','dataOpaco'];
 function ehEntregueRow(r){
   return normHeader(r?.etapa)==='ENTREGUE'||normHeader(r?.localizacao)==='ENTREGUE'||!!r?.dataEntrega;
 }
 // Registro compacto guardado no histórico de lead time (e=entrada, a=AT, d=desmontagem, q=QA, s=saída/entrega)
 function dataKitVidroMs(v){const x=v&&v.dataKitVidro;if(typeof x==='number')return x;return x?parseDataBR(x):null;}
+function dataOpacoMs(v){const x=v&&v.dataOpaco;if(typeof x==='number')return x;return x?parseDataBR(x):null;}
 function registroLeadTimeDeVeiculo(v){
   if(!v||!v.dataEntrada||!v.dataEntrega)return null;
   const r={os:String(v.os).trim(),e:v.dataEntrada,s:v.dataEntrega};
@@ -9488,6 +9490,7 @@ function registroLeadTimeDeVeiculo(v){
   if(v.dataDesmontagem)r.d=v.dataDesmontagem;
   if(v.dataQA)r.q=v.dataQA;
   const kv=dataKitVidroMs(v);if(kv)r.k=kv;
+const op=dataOpacoMs(v);if(op)r.o=op;
   return r;
 }
 // Junta os registros no histórico (coleção leadTimeBase, em blocos de 400 carros). Nunca apaga carros que já estavam lá.
@@ -9673,7 +9676,7 @@ function VeiculosTable({vehicles}){
                   <td>{v.dataDesmontagem?new Date(v.dataDesmontagem).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}):'—'}</td>
                   <td>{fmtDataCurta(v.dataQA)}</td>
                   <td style={{fontSize:10}}>{dataKitVidroMs(v)?fmtDataCurta(dataKitVidroMs(v)):(typeof v.dataKitVidro==='string'&&v.dataKitVidro?v.dataKitVidro:'—')}</td>
-                  <td style={{fontSize:10}}>{v.dataOpaco||'—'}</td>
+                  <td style={{fontSize:10}}>{dataOpacoMs(v)?fmtDataCurta(dataOpacoMs(v)):(typeof v.dataOpaco==='string'&&v.dataOpaco?v.dataOpaco:'—')}</td>
                   <td>{fmtDataCurta(v.dataAT)}</td>
                   <td style={{fontSize:10}}>{v.db||'—'}</td>
                   <td><span className="badge badge-pending">{v.etapa||'—'}</span></td>
@@ -9706,14 +9709,18 @@ function diasUniao(intervalos){
 }
 const diasDoProblema=(p,agora)=>{const ini=isoParaMs(p.inicio);if(!ini)return 0;const fim=p.fim?isoParaMs(p.fim):agora;return Math.max(0,(fim-ini)/DIA_MS);};
 
-// ── Gráfico de lead time (SVG, clicável) ──────────────────────────────────
+// ── Gráfico de lead time (SVG, clicável) ──
 function LeadTimeChart({meses,onSegmento,onMes}){
-  const W=Math.max(640,meses.length*66+60),H=330,pl=40,pr=10,pt=36,pb=58;
-  const totais=meses.map(m=>m.stacked?m.seg.reduce((a,b)=>a+(b||0),0):(m.tot||0));
-const topV=Math.max(20,Math.ceil(Math.max(...totais,...meses.map(m=>m.ref||0),1)/20)*20);
+  const W=Math.max(640,meses.length*66+60),H=340,pl=40,pr=22,pt=36,pb=66;
   const ch=H-pt-pb,cw=W-pl-pr,slot=cw/meses.length,bw=Math.min(slot*0.64,46);
+  // altura mínima por segmento: garante que TODO valor (inclusive o azul) cabe escrito dentro
+  const altSeg=(m,tv)=>m.seg.map((v,si)=>{const val=v||0;if(val<=0)return 0;const h=Math.max(ch*val/tv,15);return(si===2&&m.vidro)?Math.max(h,30):h;});
+  const totais=meses.map(m=>m.stacked?m.seg.reduce((a,b)=>a+(b||0),0):(m.tot||0));
+  let topV=Math.max(20,Math.ceil(Math.max(...totais,...meses.map(m=>m.ref||0),1)/20)*20);
+  while(topV<1000&&meses.some(m=>m.stacked&&altSeg(m,topV).reduce((a,b)=>a+b,0)>ch-16))topV+=20;
   const y=v=>pt+ch-(v/topV)*ch;
-  const ticks=[];for(let t=0;t<=topV;t+=20)ticks.push(t);
+  const passo=topV>200?50:20;
+  const ticks=[];for(let t=0;t<=topV;t+=passo)ticks.push(t);
   return(
     <div style={{overflowX:'auto'}}>
       <svg viewBox={`0 0 ${W} ${H}`} style={{width:'100%',minWidth:W,height:'auto',display:'block',fontFamily:'Plus Jakarta Sans,sans-serif'}}>
@@ -9725,7 +9732,8 @@ const topV=Math.max(20,Math.ceil(Math.max(...totais,...meses.map(m=>m.ref||0),1)
         ))}
         {meses.map((m,i)=>{
           const cx=pl+slot*i+slot/2,x=cx-bw/2;
-          let acc=0;
+          let base=y(0);
+          const hs=m.stacked?altSeg(m,topV):null;
           return(
             <g key={m.key}>
               {m.lista.length===0&&<text x={cx} y={y(0)-6} textAnchor="middle" fontSize="9" fill="#9A9189">sem dados</text>}
@@ -9736,41 +9744,54 @@ const topV=Math.max(20,Math.ceil(Math.max(...totais,...meses.map(m=>m.ref||0),1)
                 </g>
               )}
               {m.lista.length>0&&!m.stacked&&(
-                <g onClick={()=>onMes(m)} style={{cursor:'pointer'}}>
+                <g onClick={()=>onMes(m)} style={{cursor:'pointer'}} opacity={m.semMedicao?0.55:1}>
                   <rect x={x} y={y(m.tot)} width={bw} height={Math.max(y(0)-y(m.tot),1)} fill="#1F1F1F" rx="3"/>
                   <text x={cx} y={y(m.tot)-7} textAnchor="middle" fontSize="12" fontWeight="800" fill="#111">{Math.round(m.tot)}</text>
                 </g>
               )}
-                           {m.stacked&&(()=>{
-                const hSeg=m.seg.map(v=>(v||0)>0?Math.max(y(0)-y(v||0),15):0);
-                let base=y(0);
-                return(
-                  <>
-                    {m.seg.map((v,si)=>{
-                      const val=v||0;const h=hSeg[si];const y0=base-h;base=y0;
-                      return(
-                        <g key={si} onClick={()=>onSegmento(m,si)} style={{cursor:'pointer'}}>
-                          {si===2&&m.vidro?(()=>{
-                            const hA=h*m.vidro.share,hB=h-hA,vA=val*m.vidro.share,vB=val-vA;
-                            return(
-                              <>
-                                <rect x={x} y={y0+hB} width={bw} height={Math.max(hA,0)} fill={AREAS_PROD[2].cor} stroke="#fff" strokeWidth="1"><title>{'Desmontagem até o vidro chegar: '+fmt1(vA)+' d (média de '+m.vidro.n+' de '+m.vidro.tot+' OS com data do vidro)'}</title></rect>
-                                <rect x={x} y={y0} width={bw} height={Math.max(hB,0)} fill="#0EA5E9" stroke="#fff" strokeWidth="1"><title>{'Do vidro até o QA: '+fmt1(vB)+' d (média de '+m.vidro.n+' de '+m.vidro.tot+' OS com data do vidro)'}</title></rect>
-                                {hA>=14&&<text x={cx} y={y0+hB+hA/2+4} textAnchor="middle" fontSize="10" fontWeight="700" fill="#fff">{fmt1(vA)}</text>}
-                                {hB>=14&&<text x={cx} y={y0+hB/2+4} textAnchor="middle" fontSize="10" fontWeight="700" fill="#fff">{fmt1(vB)}</text>}
-                              </>
-                            );
-                          })():<rect x={x} y={y0} width={bw} height={Math.max(h,0)} fill={AREAS_PROD[si].cor} stroke="#fff" strokeWidth="1"/>}
-                         {h>=14&&!(si===2&&m.vidro)&&<text x={cx} y={y0+h/2+4} textAnchor="middle" fontSize="10" fontWeight="700" fill={AREAS_PROD[si].txt}>{fmt1(val)}</text>}
-                        </g>
-                      );
-                    })}
-                    <text x={cx} y={base-7} textAnchor="middle" fontSize="12" fontWeight="800" fill="#111">{Math.round(m.seg.reduce((a,v)=>a+(v||0),0))}</text>
-                  </>
-                );
-              })()}
+              {m.stacked&&(
+                <g opacity={m.semMedicao?0.55:1}>
+                  {m.seg.map((v,si)=>{
+                    const val=v||0;const h=hs[si];const y0=base-h;base=y0;
+                    if(h<=0)return null;
+                    return(
+                      <g key={si} onClick={()=>onSegmento(m,si)} style={{cursor:'pointer'}}>
+                        {si===2&&m.vidro?(()=>{
+                          let hA=Math.max(h*m.vidro.share,15);let hB=h-hA;if(hB<15){hB=15;hA=h-15;}
+                          const vA=val*m.vidro.share,vB=val-vA;
+                          return(
+                            <>
+                              <rect x={x} y={y0+hB} width={bw} height={hA} fill={AREAS_PROD[2].cor} stroke="#fff" strokeWidth="1"><title>{'Desmontagem até o vidro: '+fmt1(vA)+' d (média de '+m.vidro.n+' de '+m.vidro.tot+' OS com data do vidro)'}</title></rect>
+                              <rect x={x} y={y0} width={bw} height={hB} fill="#0EA5E9" stroke="#fff" strokeWidth="1"><title>{'Vidro até o QA: '+fmt1(vB)+' d (média de '+m.vidro.n+' de '+m.vidro.tot+' OS com data do vidro)'}</title></rect>
+                              <text x={cx} y={y0+hB+hA/2+4} textAnchor="middle" fontSize="10" fontWeight="700" fill="#fff">{fmt1(vA)}</text>
+                              <text x={cx} y={y0+hB/2+4} textAnchor="middle" fontSize="10" fontWeight="700" fill="#fff">{fmt1(vB)}</text>
+                            </>
+                          );
+                        })():(
+                          <>
+                            <rect x={x} y={y0} width={bw} height={h} fill={AREAS_PROD[si].cor} stroke="#fff" strokeWidth="1"/>
+                            <text x={cx} y={y0+h/2+4} textAnchor="middle" fontSize="10" fontWeight="700" fill={AREAS_PROD[si].txt}>{fmt1(val)}</text>
+                          </>
+                        )}
+                        {si===2&&m.opaco&&m.opaco.dias!=null&&(()=>{
+                          const yo=Math.min(y0+h,Math.max(y0,y0+h-(m.opaco.dias/topV)*ch));
+                          return(
+                            <g>
+                              <line x1={x-2} x2={x+bw+3} y1={yo} y2={yo} stroke="#111" strokeWidth="2"/>
+                              <text x={x+bw+5} y={yo+3} fontSize="8.5" fontWeight="800" fill="#111">O {Math.round(m.opaco.dias)}</text>
+                              <title>{'Desmontagem até a chegada do Opaco: '+fmt1(m.opaco.dias)+' d (média de '+m.opaco.n+' de '+m.opaco.tot+' OS com data do opaco)'}</title>
+                            </g>
+                          );
+                        })()}
+                      </g>
+                    );
+                  })}
+                  <text x={cx} y={base-7} textAnchor="middle" fontSize="12" fontWeight="800" fill="#111">{Math.round(m.seg.reduce((a,v)=>a+(v||0),0))}</text>
+                </g>
+              )}
               <g onClick={()=>onMes(m)} style={{cursor:'pointer'}}>
                 <text transform={`translate(${cx+4},${H-pb+14}) rotate(-40)`} textAnchor="end" fontSize="11" fontWeight="600" fill="#374151">{m.label}</text>
+                {m.semMedicao&&m.lista.length>0&&<text x={cx} y={H-17} textAnchor="middle" fontSize="7" fontWeight="800" fill="#B45309">sem medição</text>}
                 <text x={cx} y={H-6} textAnchor="middle" fontSize="8" fontWeight="700" fill="#9A9189">{m.lista.length} OS</text>
               </g>
             </g>
@@ -10021,7 +10042,6 @@ function BotaoPDFProblemas({onClick,disabled}){
 }
 
 // ── PDF comparativo: Lead Time real x sem paradas ──
-// ── PDF comparativo: Lead Time real x sem paradas ──
 function buildLeadTimeSimPDF(periodoTxt,resumo,meses,problemasPorOS,problemas){
   const{jsPDF}=window.jspdf;const doc=new jsPDF();
   const M=10,LIM=282;let y=15;const agora=Date.now();
@@ -10031,47 +10051,49 @@ function buildLeadTimeSimPDF(periodoTxt,resumo,meses,problemasPorOS,problemas){
     const c=o.cor||[0,0,0];doc.setTextColor(c[0],c[1],c[2]);
     doc.text(String(t),x,yy,o.align?{align:o.align}:undefined);
   };
+  const paragrafo=(t,x,larg,size,cor,passo)=>{
+    doc.setFont('helvetica','normal');doc.setFontSize(size);doc.setTextColor(cor[0],cor[1],cor[2]);
+    doc.splitTextToSize(t,larg).forEach(l=>{garante(passo+1);doc.text(l,x,y);y+=passo;});
+  };
   const titulo=(t)=>{garante(30);y+=2;txt(t,M,y,{bold:true,size:9,cor:[220,31,31]});y+=5;};
   const f1=(n)=>n===null||n===undefined||isNaN(n)?'—':fmt1(n);
   const dataBR=(iso)=>iso?new Date(String(iso).slice(0,10)+'T00:00:00').toLocaleDateString('pt-BR'):'—';
   const dataCurta=(ms)=>ms?new Date(ms).toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit',year:'2-digit'}):'—';
-  const RG=[150,150,150],VM=[192,0,0];
 
-  // ── quando começou a medição de paradas ──
-  const inis=(problemas||[]).map(p=>p.inicio).filter(Boolean).sort();
-  const inicioMed=inis[0]||null;
-  const lanc=(problemas||[]).map(p=>p.criadoEm).filter(Boolean);
-  const primeiroLanc=lanc.length?Math.min(...lanc):null;
-  const keyIni=inicioMed?inicioMed.slice(0,7):null,diaIni=inicioMed?+inicioMed.slice(8,10):1;
-  const statusMes=(m)=>!keyIni||m.key<keyIni?'sem':(m.key===keyIni&&diaIni>1?'parcial':'completa');
+  // cores de cada etapa (iguais às do painel)
+  const COR=[[179,179,179],[127,127,127],[220,31,31],[14,165,233],[58,58,58]];
+  const CTX=[[17,17,17],[255,255,255],[255,255,255],[255,255,255],[255,255,255]];
+  const NOME=['Chegada-AT','AT-Desmontagem','Desmontagem até o vidro','Vidro até o QA','QA-Saída'];
+
+  // início da medição: fixo na última semana de outubro
+  const INI=INICIO_MEDICAO_PARADAS,iniTxt=dataBR(INI);
+  const keyIni=INI.slice(0,7),diaIni=+INI.slice(8,10);
+  const statusMes=(m)=>m.key<keyIni?'sem':(m.key===keyIni&&diaIni>1?'parcial':'completa');
   const comDados=meses.filter(m=>m.lista.length>0);
   const medidos=comDados.filter(m=>statusMes(m)!=='sem');
   const semMed=comDados.filter(m=>statusMes(m)==='sem');
-  const parcial=comDados.find(m=>statusMes(m)==='parcial');
   const rangeTxt=(l)=>l.length?(l.length>1?`${l[0].label} a ${l[l.length-1].label}`:l[0].label):'—';
+  const retro=(problemas||[]).filter(p=>p.inicio&&p.inicio<INI).length;
 
-  // números do período medido (os cartões consideram só os meses medidos)
-  const nM=medidos.reduce((a,m)=>a+m.lt.n,0);
-  const realM=nM?medidos.reduce((a,m)=>a+m.lt.n*m.lt.real,0)/nM:null;
-  const simM=nM?medidos.reduce((a,m)=>a+m.lt.n*m.lt.sim,0)/nM:null;
-  const perdM=nM?realM-simM:null,pctM=nM&&realM?perdM/realM*100:null;
-  const parM=medidos.reduce((a,m)=>a+m.lt.comParada,0);
-
-  // cabeçalho
+  // ── cabeçalho ──
   doc.setFillColor(13,13,13);doc.rect(0,0,210,30,'F');
   doc.setTextColor(255,255,255);doc.setFont('helvetica','bold');doc.setFontSize(15);
   doc.text('LEAD TIME DA PRODUÇÃO - REAL x SEM PARADAS',M,14);
   doc.setFont('helvetica','normal');doc.setFontSize(8);
   doc.text(`${periodoTxt}  ·  Gerado em ${new Date().toLocaleString('pt-BR')}`,M,23);
-  y=38;
+  y=37;
 
-  // cartões (período medido)
-  const subM=medidos.length?'meses medidos: '+rangeTxt(medidos):'sem meses medidos';
+  // ── como ler ──
+  txt('COMO LER ESTE RELATÓRIO',M,y,{bold:true,size:8,cor:[220,31,31]});y+=4.5;
+  paragrafo('REAL = dias da entrada até a entrega da OS.   SEM PARADAS = o real menos os dias das paradas lançadas em Problemas de Produção.   O "sem paradas" só desconta o que foi lançado: quanto menos paradas lançadas, mais ele fica perto do real.',M,190,7.5,[60,60,60],3.6);
+  y+=2;
+
+  // ── cartões (só meses medidos) ──
   const cards=[
-    ['LEAD TIME REAL',f1(realM)+' d',subM,false],
-    ['SEM PARADAS',f1(simM)+' d','se não houvesse nenhuma parada',true],
-    ['PERDIDO EM PARADAS',f1(perdM)+' d',pctM!==null?Math.round(pctM)+'% do lead time real':'—',false],
-    ["OS's COM PARADA",parM+' de '+nM,'com ao menos 1 problema lançado',false],
+    ['LEAD TIME REAL',f1(resumo.realMed)+' d','OS entregues desde '+iniTxt,false],
+    ['SEM PARADAS',f1(resumo.simMed)+' d','real menos as paradas lançadas',true],
+    ['PERDIDO EM PARADAS',f1(resumo.perdidos)+' d',resumo.pct!==null?Math.round(resumo.pct)+'% do lead time real':'—',false],
+    ["OS's COM PARADA",resumo.comParada+' de '+resumo.n,'com ao menos 1 problema lançado',false],
   ];
   const cw=44.5,gap=4;
   cards.forEach(([l,v,s,red],i)=>{
@@ -10085,75 +10107,91 @@ function buildLeadTimeSimPDF(periodoTxt,resumo,meses,problemasPorOS,problemas){
   });
   y+=28;
 
-  // ── aviso: início da medição ──
-  const tituloAviso=inicioMed?`ATENÇÃO: AS PARADAS PASSARAM A SER MEDIDAS EM ${dataBR(inicioMed)}`:'ATENÇÃO: NENHUMA PARADA DE PRODUÇÃO FOI LANÇADA ATÉ AGORA';
-  const aviso=[];
-  if(inicioMed){
-    aviso.push(`Os problemas de produção só começaram a ser lançados no portal a partir de ${dataBR(inicioMed)}${primeiroLanc?` (o primeiro lançamento foi feito em ${new Date(primeiroLanc).toLocaleDateString('pt-BR')})`:''}. Antes dessa data não existe nenhum registro de parada.`);
-    if(semMed.length)aviso.push(`Por isso, em ${rangeTxt(semMed)} não é possível saber quanto tempo foi perdido: o gráfico mostra só o lead time real, sem a barra "sem paradas". Isso NÃO significa que não houve paradas nesses meses; significa que elas não foram medidas.`);
-    aviso.push(`${parcial?parcial.label+' tem medição parcial (a partir de '+dataBR(inicioMed)+'). ':''}A comparação entre real e sem paradas só vale para os meses medidos: ${rangeTxt(medidos)}.`);
-  }else{
-    aviso.push('Sem nenhum problema lançado, não há como estimar o lead time sem paradas. Todos os meses abaixo mostram apenas o lead time real.');
-  }
+  // ── aviso ──
+  const aviso=[
+    `As paradas só começaram a ser lançadas no portal na última semana de outubro (${iniTxt}). Os meses anteriores${semMed.length?' ('+rangeTxt(semMed)+')':''} aparecem só com o lead time REAL, em cinza, e não entram nos cartões acima. Isso não quer dizer que não houve paradas: elas não foram medidas.`,
+    `${retro>0?retro+' problema(s) foram lançados com início anterior a '+iniTxt+' (retroativos) e continuam valendo para as OS dos meses medidos. ':''}${medidos.length?'Meses medidos: '+rangeTxt(medidos)+(medidos.some(m=>statusMes(m)==='parcial')?' (o primeiro é parcial)':'')+'.':'Ainda não há mês medido.'}`,
+    `OS que entraram na fábrica antes de ${iniTxt} têm o tempo anterior sem registro de paradas, então o "sem paradas" delas ainda fica acima do valor verdadeiro. Número mais confiável (só OS que entraram depois de ${iniTxt}): ${resumo.n100?`${resumo.n100} OS, real ${f1(resumo.real100)} d, sem paradas ${f1(resumo.sim100)} d.`:'ainda nenhuma OS entrou e foi entregue depois dessa data.'}`,
+  ];
   doc.setFont('helvetica','normal');doc.setFontSize(7.5);
   const linhasAviso=aviso.flatMap(t=>doc.splitTextToSize(t,180).concat(['']));linhasAviso.pop();
   const hAviso=11+linhasAviso.length*3.7;
+  garante(hAviso+4);
   doc.setFillColor(255,247,222);doc.setDrawColor(230,190,80);doc.setLineWidth(0.4);doc.rect(M,y,190,hAviso,'FD');
-  txt(tituloAviso,M+4,y+6,{bold:true,size:8,cor:[133,106,0]});
+  txt('ATENÇÃO: QUANDO AS PARADAS PASSARAM A SER MEDIDAS',M+4,y+6,{bold:true,size:8,cor:[133,106,0]});
   doc.setFont('helvetica','normal');doc.setFontSize(7.5);doc.setTextColor(60,50,0);
   linhasAviso.forEach((l,i)=>doc.text(l,M+4,y+11.5+i*3.7));
   y+=hAviso+4;
 
-  // gráfico de barras agrupadas
+  // ── gráfico: pilhas coloridas por etapa, real x sem paradas ──
+  const stackDe=(m,real)=>{
+    if(m.stacked&&m.segReal){
+      const s=real?m.segReal:m.seg;
+      const sh=m.vidro?(real&&m.vidro.shareReal!==undefined?m.vidro.shareReal:m.vidro.share):null;
+      const s2=Math.max(0,s[2]||0);
+      const a=sh!==null?s2*sh:s2,b=sh!==null?s2-a:0;
+      return[a*0+Math.max(0,s[0]||0),Math.max(0,s[1]||0),a,b,Math.max(0,s[3]||0)].map((v,i)=>({v,cor:COR[i],tx:CTX[i]}));
+    }
+    const v=real?m.lt.real:m.lt.sim;
+    return v?[{v,cor:[31,31,31],tx:[255,255,255]}]:[];
+  };
+  const soma=(it)=>it.reduce((a,b)=>a+b.v,0);
   titulo('LEAD TIME MÉDIO POR MÊS DE ENTREGA (DIAS)');
-  garante(80);
-  const topoG=y+4,altG=50,baseG=topoG+altG,x0=M+10,larG=190-10;
-  const maxV=Math.max(20,...comDados.map(m=>Math.max(m.lt.real||0,m.lt.sim||0)));
-  const topV=Math.ceil(maxV/20)*20;
-  const slot=larG/meses.length,bw=Math.min(slot*0.36,9);
-  // fundo cinza nos meses sem medição
-  meses.forEach((m,i)=>{if(m.lista.length&&statusMes(m)==='sem'){doc.setFillColor(242,242,242);doc.rect(x0+slot*i+0.5,topoG-2,slot-1,altG+2+14,'F');}});
+  garante(100);
+  let lx=M;
+  NOME.forEach((n,i)=>{doc.setFillColor(COR[i][0],COR[i][1],COR[i][2]);doc.rect(lx,y-2.6,3,3,'F');txt(n,lx+4.5,y,{size:6.5});lx+=n.length*1.5+11;});
+  doc.setFillColor(31,31,31);doc.rect(lx,y-2.6,3,3,'F');txt('Total (mês sem as 5 datas)',lx+4.5,y,{size:6.5});
+  y+=4.5;
+  txt('Em cada mês medido: barra da esquerda (R) = REAL  ·  barra da direita (S) = SEM PARADAS.  Meses cinza: só real, sem medição de paradas.',M,y,{size:6.5,cor:[90,90,90]});
+  y+=3;
+  const topoC=y+6,altC=52,baseC=topoC+altC,x0=M+10,larG=180;
+  const maxV=Math.max(20,...comDados.map(m=>Math.max(soma(stackDe(m,true)),statusMes(m)==='sem'?0:soma(stackDe(m,false)))));
+  const topC=Math.ceil(maxV/20)*20;
+  const slot=larG/meses.length,bwC=Math.min(slot*0.40,7);
+  meses.forEach((m,i)=>{if(m.lista.length&&statusMes(m)==='sem'){doc.setFillColor(242,242,242);doc.rect(x0+slot*i+0.4,topoC-3,slot-0.8,altC+3+17,'F');}});
   doc.setDrawColor(225,225,225);doc.setLineWidth(0.2);
   [0,0.25,0.5,0.75,1].forEach(p=>{
-    const yy=baseG-altG*p;doc.line(x0,yy,x0+larG,yy);
-    txt(Math.round(topV*p),x0-2,yy+1,{size:6.5,cor:[110,110,110],align:'right'});
+    const yy=baseC-altC*p;doc.line(x0,yy,x0+larG,yy);
+    txt(Math.round(topC*p),x0-2,yy+1,{size:6.5,cor:[110,110,110],align:'right'});
   });
-  doc.setFillColor(RG[0],RG[1],RG[2]);doc.rect(M+80,topoG-5,3,3,'F');txt('Real',M+84.5,topoG-2.5,{size:7});
-  doc.setFillColor(VM[0],VM[1],VM[2]);doc.rect(M+95,topoG-5,3,3,'F');txt('Sem paradas',M+99.5,topoG-2.5,{size:7});
-  doc.setFillColor(225,225,225);doc.rect(M+120,topoG-5,3,3,'F');txt('Fundo cinza = mês sem medição de paradas',M+124.5,topoG-2.5,{size:7});
+  const desenha=(itens,bx)=>{
+    let base=baseC;
+    itens.forEach(it=>{
+      const h=altC*it.v/topC;if(h<=0)return;
+      doc.setFillColor(it.cor[0],it.cor[1],it.cor[2]);doc.rect(bx,base-h,bwC,h,'F');
+      if(h>=3.2)txt(Math.round(it.v),bx+bwC/2,base-h/2+1.2,{size:5,bold:true,cor:it.tx,align:'center'});
+      base-=h;
+    });
+    txt(Math.round(soma(itens)),bx+bwC/2,base-1,{size:6,bold:true,align:'center'});
+  };
   meses.forEach((m,i)=>{
     const cx=x0+slot*i+slot/2,st=statusMes(m);
-    txt(m.label,cx,baseG+4.5,{size:6.5,bold:true,align:'center'});
-    if(!m.lista.length){txt('sem dados',cx,baseG-2,{size:5.5,cor:[150,150,150],align:'center'});return;}
-    txt(m.lista.length+' OS',cx,baseG+8,{size:5.5,cor:[120,120,120],align:'center'});
+    txt(m.label,cx,baseC+7,{size:6.5,bold:true,align:'center'});
+    if(!m.lista.length){txt('sem dados',cx,baseC-2,{size:5.5,cor:[150,150,150],align:'center'});return;}
+    txt(m.lista.length+' OS',cx,baseC+10,{size:5.5,cor:[120,120,120],align:'center'});
     if(st==='sem'){
-      const h=altG*((m.lt.real||0)/topV);
-      doc.setFillColor(RG[0],RG[1],RG[2]);doc.rect(cx-bw/2,baseG-h,bw,h,'F');
-      txt(Math.round(m.lt.real||0),cx,baseG-h-1,{size:6,bold:true,align:'center'});
-      txt('sem medição',cx,baseG+11.5,{size:5,cor:[130,130,130],align:'center'});
+      desenha(stackDe(m,true),cx-bwC/2);
+      txt('sem medição',cx,baseC+13.5,{size:5,cor:[133,106,0],align:'center'});
       return;
     }
-    if(st==='parcial')txt('medição parcial',cx,baseG+11.5,{size:5,cor:[133,106,0],align:'center'});
-    [[m.lt.real,RG,-bw-0.4],[m.lt.sim,VM,0.4]].forEach(([v,cor,dx])=>{
-      const h=altG*((v||0)/topV);
-      doc.setFillColor(cor[0],cor[1],cor[2]);doc.rect(cx+dx,baseG-h,bw,h,'F');
-      txt(Math.round(v||0),cx+dx+bw/2,baseG-h-1,{size:6,bold:true,align:'center'});
-    });
+    desenha(stackDe(m,true),cx-bwC-0.3);
+    desenha(stackDe(m,false),cx+0.3);
+    txt('R',cx-bwC/2-0.3,baseC+3.4,{size:5,bold:true,cor:[110,110,110],align:'center'});
+    txt('S',cx+bwC/2+0.3,baseC+3.4,{size:5,bold:true,cor:[192,0,0],align:'center'});
+    if(st==='parcial')txt('medição parcial',cx,baseC+13.5,{size:5,cor:[133,106,0],align:'center'});
   });
-  y=baseG+17;
+  y=baseC+19;
 
-  // tabela genérica
+  // ── tabelas ──
   const tabela=(cab,linhas,larg)=>{
     const xs=[];let a=M;larg.forEach(w=>{xs.push(a);a+=w;});
-    const esqCol=(i)=>i===0||(cab[0]==='OS'&&i<=2);
-    const cabec=()=>{doc.setFillColor(13,13,13);doc.rect(M,y-4,190,6,'F');cab.forEach((h,i)=>txt(h,esqCol(i)?xs[i]+2:xs[i]+larg[i]/2,y,{bold:true,size:6.8,cor:[255,255,255],align:esqCol(i)?undefined:'center'}));y+=6;};
+    const esq=(i)=>i===0||(cab[0]==='OS'&&i<=2);
+    const cabec=()=>{doc.setFillColor(13,13,13);doc.rect(M,y-4,190,6,'F');cab.forEach((h,i)=>txt(h,esq(i)?xs[i]+2:xs[i]+larg[i]/2,y,{bold:true,size:6.8,cor:[255,255,255],align:esq(i)?undefined:'center'}));y+=6;};
     garante(18);cabec();
     linhas.forEach((r,ri)=>{
       if(garante(6))cabec();
       if(ri%2===0){doc.setFillColor(248,246,244);doc.rect(M,y-3.8,190,5.4,'F');}
-      r.forEach((c,i)=>{
-        txt(c,esqCol(i)?xs[i]+2:xs[i]+larg[i]/2,y,{size:7.2,bold:(i===0&&cab[0]!=='OS')||/^TOTAL/.test(String(r[0])),align:esqCol(i)?undefined:'center',cor:c==='Sem medição'?[133,106,0]:[0,0,0]});
-      });
+      r.forEach((c,i)=>txt(c,esq(i)?xs[i]+2:xs[i]+larg[i]/2,y,{size:7.2,bold:(i===0&&cab[0]!=='OS')||/^TOTAL/.test(String(r[0])),align:esq(i)?undefined:'center',cor:c==='Sem medição'?[133,106,0]:[0,0,0]}));
       y+=5.4;
     });
     y+=3;
@@ -10166,17 +10204,21 @@ function buildLeadTimeSimPDF(periodoTxt,resumo,meses,problemasPorOS,problemas){
     const perd=(m.lt.real||0)-(m.lt.sim||0);
     return[m.label,m.lt.n,f1(m.lt.real),f1(m.lt.sim),f1(perd),m.lt.real?Math.round(perd/m.lt.real*100)+'%':'—',m.lt.comParada+' de '+m.lt.n,st==='parcial'?'Parcial':'Completa'];
   });
-  linhasMes.push(['TOTAL MEDIDO',nM,f1(realM),f1(simM),f1(perdM),pctM!==null?Math.round(pctM)+'%':'—',parM+' de '+nM,'—']);
+  linhasMes.push(['TOTAL MEDIDO',resumo.n,f1(resumo.realMed),f1(resumo.simMed),f1(resumo.perdidos),resumo.pct!==null?Math.round(resumo.pct)+'%':'—',resumo.comParada+' de '+resumo.n,'—']);
   tabela(['Mês',"OS's",'Real (d)','Sem paradas (d)','Perdido (d)','% perdido',"OS's c/ parada",'Medição'],linhasMes,[28,14,22,28,22,20,28,28]);
 
   const emp=medidos.filter(m=>m.stacked&&m.seg&&m.segReal);
-  if(emp.length){
-    titulo('POR ETAPA - REAL / SEM PARADAS (dias; só meses medidos e OS com as 5 datas)');
-    tabela(['Mês','Chegada-AT','AT-Desmontagem','Desmontagem-QA','Desm. até vidro','Vidro até QA','QA-Saída'],
-      emp.map(m=>{const v=m.vidro;const rA=v?m.segReal[2]*v.shareReal:null,sA=v?m.seg[2]*v.share:null;return[m.label,f1(m.segReal[0])+' / '+f1(m.seg[0]),f1(m.segReal[1])+' / '+f1(m.seg[1]),f1(m.segReal[2])+' / '+f1(m.seg[2]),v?f1(rA)+' / '+f1(sA):'—',v?f1(m.segReal[2]-rA)+' / '+f1(m.seg[2]-sA):'—',f1(m.segReal[3])+' / '+f1(m.seg[3])];}),[20,28,28,28,28,28,30]);
+  if(emp.length||medidos.some(m=>m.opaco)){
+    titulo('POR ETAPA - REAL / SEM PARADAS (dias; só meses medidos)');
+    tabela(['Mês','Chegada-AT','AT-Desmontagem','Desm. até vidro','Vidro até QA','QA-Saída','Desm. até Opaco'],
+      medidos.map(m=>{
+        const ok=m.stacked&&m.seg&&m.segReal;const v=m.vidro;
+        const par=(i)=>ok?f1(m.segReal[i])+' / '+f1(m.seg[i]):'—';
+        const rA=ok&&v?m.segReal[2]*v.shareReal:null,sA=ok&&v?m.seg[2]*v.share:null;
+        return[m.label,par(0),par(1),ok?(v?f1(rA)+' / '+f1(sA):f1(m.segReal[2])+' / '+f1(m.seg[2])+' (QA)'):'—',ok&&v?f1(m.segReal[2]-rA)+' / '+f1(m.seg[2]-sA):'—',par(3),m.opaco?f1(m.opaco.real)+' / '+f1(m.opaco.sim):'—'];
+      }),[18,26,28,32,28,26,32]);
     const mDiv=emp.filter(m=>m.vidro);
-    doc.setFont('helvetica','normal');doc.setFontSize(7);doc.setTextColor(90,90,90);
-    doc.splitTextToSize('Desm. até vidro e Vidro até QA dividem a etapa Desmontagem-QA pela Data Kit Vidro do Semáforo (dia em que o vidro chegou). Só entram OS com essa data preenchida e dentro da etapa; o mês só é dividido quando ao menos metade das OS tem a data. '+(mDiv.length?'Meses divididos: '+mDiv.map(m=>`${m.label} (${m.vidro.n} de ${m.vidro.tot} OS)`).join(', ')+'.':'Nenhum mês atingiu esse mínimo ainda.'),190).forEach(l=>{garante(4);doc.text(l,M,y);y+=3.5;});
+    paragrafo('Desm. até vidro e Vidro até QA dividem a etapa Desmontagem-QA pela Data Kit Vidro do Semáforo; só entram OS com as 5 datas e o mês só é dividido se ao menos metade tem a data do vidro. '+(mDiv.length?'Meses divididos: '+mDiv.map(m=>`${m.label} (${m.vidro.n} de ${m.vidro.tot} OS)`).join(', ')+'. ':'Nenhum mês atingiu esse mínimo ainda. ')+'"Desm. até Opaco" é a média de dias entre a Data de Desmontagem e a Data do Opaco, nas OS que têm as duas datas'+(medidos.some(m=>m.opaco)?' ('+medidos.filter(m=>m.opaco).map(m=>`${m.label}: ${m.opaco.n} de ${m.opaco.tot} OS`).join(', ')+').':' (ainda nenhuma; reimporte o Semáforo para trazer a coluna DATA OPACO).'),M,190,7,[90,90,90],3.5);
     y+=2;
   }
 
@@ -10187,11 +10229,11 @@ function buildLeadTimeSimPDF(periodoTxt,resumo,meses,problemasPorOS,problemas){
       top.map(x=>['#'+x.os,String(x.modelo||'—').slice(0,34),x.mes,f1(x.real),f1(x.pt),f1(x.sim)]),[22,60,22,28,28,30]);
   }
 
-  // ── diagnóstico: paradas lançadas fora das datas da etapa ──
+  // ── diagnóstico: paradas fora das datas da etapa (só meses medidos) ──
   const nomesEtapa=['Chegada-AT','AT-Desmontagem','Desmontagem-QA','QA-Saída'];
   const areaIdx={chegada_at:0,at_desmontagem:1,desmontagem_qa:2,qa_saida:3};
   const diag=[];
-  meses.forEach(m=>m.lista.forEach(c=>{
+  medidos.forEach(m=>m.lista.forEach(c=>{
     (problemasPorOS[c.os]||[]).forEach(p=>{
       const i=areaIdx[p.area];if(i===undefined)return;
       const ps=isoParaMs(p.inicio);if(!ps)return;
@@ -10209,10 +10251,9 @@ function buildLeadTimeSimPDF(periodoTxt,resumo,meses,problemasPorOS,problemas){
     });
   }));
   titulo('DIAGNÓSTICO - PARADAS FORA DAS DATAS DA ETAPA NO SEMÁFORO');
-  doc.setFont('helvetica','normal');doc.setFontSize(7);doc.setTextColor(90,90,90);
-  doc.splitTextToSize('Lista as paradas lançadas numa etapa cujas datas não coincidem com as datas da mesma etapa no Semáforo. Nesses casos o simulado desconta os dias da etapa em que a parada foi lançada (limitado à duração da etapa), mas vale conferir o lançamento ou a data no Semáforo.',190).forEach(l=>{garante(4);doc.text(l,M,y);y+=3.5;});
+  paragrafo('Paradas lançadas numa etapa cujas datas não coincidem com as da mesma etapa no Semáforo. Nesses casos o simulado desconta os dias da etapa em que a parada foi lançada (limitado à duração da etapa); vale conferir o lançamento ou a data no Semáforo.',M,190,7,[90,90,90],3.5);
   y+=2;
-  if(!diag.length){txt('Nenhuma divergência encontrada: todas as paradas lançadas coincidem com as datas da etapa.',M+2,y,{size:7.5,cor:[10,107,52]});y+=6;}
+  if(!diag.length){txt('Nenhuma divergência: todas as paradas lançadas coincidem com as datas da etapa.',M+2,y,{size:7.5,cor:[10,107,52]});y+=6;}
   else{
     const ordem={'Fora da etapa':0,'Datas fora de ordem':1,'Etapa sem data':2,'Parcial':3};
     diag.sort((a,b)=>ordem[a.sit]-ordem[b.sit]||b.dias-a.dias);
@@ -10221,163 +10262,11 @@ function buildLeadTimeSimPDF(periodoTxt,resumo,meses,problemasPorOS,problemas){
     if(diag.length>40){txt(`... e mais ${diag.length-40} parada(s) com divergência.`,M+2,y,{size:7,cor:[110,110,110]});y+=5;}
   }
   y+=1;
-  doc.setFont('helvetica','normal');doc.setFontSize(7);doc.setTextColor(110,110,110);
-  doc.splitTextToSize('Método: de cada OS foram retirados os dias das paradas lançadas em Problemas de Produção, etapa por etapa, conforme a etapa em que cada parada foi lançada. Dias sobrepostos na mesma OS contam uma vez. Paradas não lançadas não entram na simulação.',190).forEach(l=>{garante(4);doc.text(l,M,y);y+=3.6;});
+  paragrafo('Método: de cada OS foram retirados os dias das paradas lançadas em Problemas de Produção, etapa por etapa, conforme a etapa em que cada parada foi lançada. Dias sobrepostos na mesma OS contam uma vez. Paradas não lançadas não entram na simulação.',M,190,7,[110,110,110],3.6);
   const total=doc.internal.getNumberOfPages();
   for(let p=1;p<=total;p++){doc.setPage(p);doc.setFont('helvetica','normal');doc.setFontSize(7);doc.setTextColor(120,120,120);doc.text(`Página ${p} de ${total}`,200,291,{align:'right'});}
   return doc;
 }
-
-function buildLeadTimeSimPDFAntigo(periodoTxt,resumo,meses){
-  const{jsPDF}=window.jspdf;const doc=new jsPDF();
-  const M=10,LIM=282;let y=15;
-  const garante=(h)=>{if(y+h>LIM){doc.addPage();y=15;return true;}return false;};
-  const txt=(t,x,yy,o={})=>{
-    doc.setFont('helvetica',o.bold?'bold':'normal');doc.setFontSize(o.size||8);
-    const c=o.cor||[0,0,0];doc.setTextColor(c[0],c[1],c[2]);
-    doc.text(String(t),x,yy,o.align?{align:o.align}:undefined);
-  };
-  const titulo=(t)=>{garante(14);y+=2;txt(t,M,y,{bold:true,size:9,cor:[220,31,31]});y+=5;};
-  const f1=(n)=>n===null||n===undefined||isNaN(n)?'—':fmt1(n);
-  const RG=[150,150,150],VM=[192,0,0];
-
-  // cabeçalho
-  doc.setFillColor(13,13,13);doc.rect(0,0,210,30,'F');
-  doc.setTextColor(255,255,255);doc.setFont('helvetica','bold');doc.setFontSize(15);
-  doc.text('LEAD TIME DA PRODUÇÃO - REAL x SEM PARADAS',M,14);
-  doc.setFont('helvetica','normal');doc.setFontSize(8);
-  doc.text(`${periodoTxt}  ·  Gerado em ${new Date().toLocaleString('pt-BR')}`,M,23);
-  y=38;
-
-  // cartões
-  const cards=[
-    ['LEAD TIME REAL',f1(resumo.realMed)+' d','média das OS do período',false],
-    ['SEM PARADAS',f1(resumo.simMed)+' d','se não houvesse nenhuma parada',true],
-    ['PERDIDO EM PARADAS',f1(resumo.perdidos)+' d',resumo.pct!==null?Math.round(resumo.pct)+'% do lead time real':'—',false],
-    ["OS's COM PARADA",resumo.comParada+' de '+resumo.n,'com ao menos 1 problema lançado',false],
-  ];
-  const cw=44.5,gap=4;
-  cards.forEach(([l,v,s,red],i)=>{
-    const x=M+i*(cw+gap);
-    if(red)doc.setFillColor(192,0,0);else doc.setFillColor(245,242,240);
-    doc.rect(x,y,cw,22,'F');
-    const c1=red?[255,255,255]:[0,0,0],c2=red?[255,255,255]:[90,90,90];
-    txt(v,x+3,y+9,{bold:true,size:14,cor:c1});
-    txt(l,x+3,y+14.5,{bold:true,size:6.5,cor:c2});
-    txt(s,x+3,y+18.5,{size:6,cor:c2});
-  });
-  y+=30;
-
-  // gráfico de barras agrupadas
-  titulo('LEAD TIME MÉDIO POR MÊS DE ENTREGA (DIAS)');
-  const comDados=meses.filter(m=>m.lista.length>0);
-  const topoG=y+4,altG=50,baseG=topoG+altG,x0=M+10,larG=190-10;
-  const maxV=Math.max(20,...comDados.map(m=>Math.max(m.lt.real||0,m.lt.sim||0)));
-  const topV=Math.ceil(maxV/20)*20;
-  doc.setDrawColor(225,225,225);doc.setLineWidth(0.2);
-  [0,0.25,0.5,0.75,1].forEach(p=>{
-    const yy=baseG-altG*p;doc.line(x0,yy,x0+larG,yy);
-    txt(Math.round(topV*p),x0-2,yy+1,{size:6.5,cor:[110,110,110],align:'right'});
-  });
-  doc.setFillColor(RG[0],RG[1],RG[2]);doc.rect(M+120,topoG-5,3,3,'F');txt('Real',M+124.5,topoG-2.5,{size:7});
-  doc.setFillColor(VM[0],VM[1],VM[2]);doc.rect(M+140,topoG-5,3,3,'F');txt('Sem paradas',M+144.5,topoG-2.5,{size:7});
-  const slot=larG/meses.length,bw=Math.min(slot*0.36,9);
-  meses.forEach((m,i)=>{
-    const cx=x0+slot*i+slot/2;
-    txt(m.label,cx,baseG+4.5,{size:6.5,bold:true,align:'center'});
-    if(!m.lista.length){txt('sem dados',cx,baseG-2,{size:5.5,cor:[150,150,150],align:'center'});return;}
-    txt(m.lista.length+' OS',cx,baseG+8,{size:5.5,cor:[120,120,120],align:'center'});
-    [[m.lt.real,RG,-bw-0.4],[m.lt.sim,VM,0.4]].forEach(([v,cor,dx])=>{
-      const h=altG*((v||0)/topV);
-      doc.setFillColor(cor[0],cor[1],cor[2]);doc.rect(cx+dx,baseG-h,bw,h,'F');
-      txt(Math.round(v||0),cx+dx+bw/2,baseG-h-1,{size:6,bold:true,align:'center'});
-    });
-  });
-  y=baseG+13;
-
-  // tabela genérica
-  const tabela=(cab,linhas,larg)=>{
-    const xs=[];let a=M;larg.forEach(w=>{xs.push(a);a+=w;});
-    const cabec=()=>{doc.setFillColor(13,13,13);doc.rect(M,y-4,190,6,'F');cab.forEach((h,i)=>txt(h,i===0||(larg[i]>40&&i<3&&cab[0]==='OS')?xs[i]+2:xs[i]+larg[i]/2,y,{bold:true,size:7,cor:[255,255,255],align:i===0?undefined:(cab[0]==='OS'&&i===1?undefined:'center')}));y+=6;};
-    garante(18);cabec();
-    linhas.forEach((r,ri)=>{
-      if(garante(6))cabec();
-      if(ri%2===0){doc.setFillColor(248,246,244);doc.rect(M,y-3.8,190,5.4,'F');}
-      r.forEach((c,i)=>{
-        const esq=i===0||(cab[0]==='OS'&&i===1);
-        txt(c,esq?xs[i]+2:xs[i]+larg[i]/2,y,{size:7.5,bold:(i===0&&cab[0]!=='OS')||/^(TOTAL)/.test(String(r[0])),align:esq?undefined:'center'});
-      });
-      y+=5.4;
-    });
-    y+=3;
-  };
-
- // composição por etapa, com o trecho do vidro pintado
-  const compo=comDados.filter(m=>m.stacked&&m.seg&&m.segReal);
-  if(compo.length){
-    titulo('COMPOSIÇÃO POR ETAPA - REAL (esquerda) E SEM PARADAS (direita)');
-    garante(85);
-    const CORES=[[179,179,179],[127,127,127],[220,31,31],[14,165,233],[58,58,58]];
-    const NOMES=['Chegada-AT','AT-Desmontagem','Desmontagem até o vidro','Vidro até o QA','QA-Saída'];
-    let lx=M;
-    NOMES.forEach((n,i)=>{doc.setFillColor(CORES[i][0],CORES[i][1],CORES[i][2]);doc.rect(lx,y-2.5,3,3,'F');txt(n,lx+4.5,y,{size:6.5});lx+=n.length*1.45+13;});
-    y+=5;
-    const pilha=(seg,share)=>{
-      const s2=Math.max(0,seg[2]||0);
-      const a=share!==null&&share!==undefined?s2*share:s2,b=share!==null&&share!==undefined?s2-a:0;
-      return[Math.max(0,seg[0]||0),Math.max(0,seg[1]||0),a,b,Math.max(0,seg[3]||0)];
-    };
-    const pilhas=compo.map(m=>({m,real:pilha(m.segReal,m.vidro?m.vidro.shareReal:null),sim:statusMes(m)==='sem'?null:pilha(m.seg,m.vidro?m.vidro.share:null)}));
-    const somaP=(p)=>p.reduce((a,v)=>a+v,0);
-    const topoC=y+3,altC=50,baseC=topoC+altC;
-    const topC=Math.ceil(Math.max(20,...pilhas.map(o=>Math.max(somaP(o.real),o.sim?somaP(o.sim):0)))/20)*20;
-    doc.setDrawColor(225,225,225);doc.setLineWidth(0.2);
-    [0,0.25,0.5,0.75,1].forEach(p=>{const yy=baseC-altC*p;doc.line(x0,yy,x0+larG,yy);txt(Math.round(topC*p),x0-2,yy+1,{size:6.5,cor:[110,110,110],align:'right'});});
-    const slotC=larG/pilhas.length,bwC=Math.min(slotC*0.36,12);
-    const desenhaPilha=(p,bx)=>{
-      let base=baseC;
-      p.forEach((v,i)=>{const h=altC*v/topC;if(h<=0)return;doc.setFillColor(CORES[i][0],CORES[i][1],CORES[i][2]);doc.rect(bx,base-h,bwC,h,'F');base-=h;});
-      txt(Math.round(somaP(p)),bx+bwC/2,base-1,{size:6,bold:true,align:'center'});
-    };
-    pilhas.forEach((o,i)=>{
-      const cx=x0+slotC*i+slotC/2;
-      txt(o.m.label,cx,baseC+4.5,{size:6.5,bold:true,align:'center'});
-      if(o.sim){desenhaPilha(o.real,cx-bwC-0.4);desenhaPilha(o.sim,cx+0.4);}
-      else{desenhaPilha(o.real,cx-bwC/2);txt('sem medição',cx,baseC+8,{size:5,cor:[130,130,130],align:'center'});}
-      if(!o.m.vidro)txt('sem data vidro',cx,baseC+(o.sim?8:11.5),{size:5,cor:[130,130,130],align:'center'});
-    });
-    y=baseC+14;
-  }
-
-  titulo('RESUMO POR MÊS (média de dias por OS)');
-  const linhasMes=comDados.map(m=>{
-    const perd=(m.lt.real||0)-(m.lt.sim||0);
-    return[m.label,m.lt.n,f1(m.lt.real),f1(m.lt.sim),f1(perd),m.lt.real?Math.round(perd/m.lt.real*100)+'%':'—',m.lt.comParada+' de '+m.lt.n];
-  });
-  linhasMes.push(['TOTAL',resumo.n,f1(resumo.realMed),f1(resumo.simMed),f1(resumo.perdidos),resumo.pct!==null?Math.round(resumo.pct)+'%':'—',resumo.comParada+' de '+resumo.n]);
-  tabela(['Mês',"OS's",'Real (d)','Sem paradas (d)','Perdido (d)','% perdido',"OS's c/ parada"],linhasMes,[30,18,28,30,28,22,34]);
-
-  const emp=meses.filter(m=>m.stacked&&m.seg&&m.segReal);
-  if(emp.length){
-    titulo('POR ETAPA - REAL / SEM PARADAS (dias; só OS com as 5 datas preenchidas)');
-    tabela(['Mês','Chegada-AT','AT-Desmontagem','Desmontagem-QA','QA-Saída'],
-      emp.map(m=>[m.label,...[0,1,2,3].map(i=>f1(m.segReal[i])+' / '+f1(m.seg[i]))]),[30,40,40,40,40]);
-  }
-
-  const top=[...resumo.todos].filter(x=>x.pt>0).sort((a,b)=>b.pt-a.pt).slice(0,15);
-  if(top.length){
-    titulo('OS\'s QUE MAIS PERDERAM DIAS COM PARADAS');
-    tabela(['OS','Modelo','Mês','Real (d)','Parado (d)','Sem paradas (d)'],
-      top.map(x=>['#'+x.os,String(x.modelo||'—').slice(0,34),x.mes,f1(x.real),f1(x.pt),f1(x.sim)]),[22,60,22,28,28,30]);
-  }
-  y+=1;
-  doc.setFont('helvetica','normal');doc.setFontSize(7);doc.setTextColor(110,110,110);
-  doc.splitTextToSize('Método: de cada OS foram retirados os dias dos problemas lançados em Problemas de Produção. Dias sobrepostos na mesma OS contam uma vez, e cada parada é dividida entre as etapas pelas datas. Paradas não lançadas não entram na simulação.',190).forEach(l=>{garante(4);doc.text(l,M,y);y+=3.6;});
-  const total=doc.internal.getNumberOfPages();
-  for(let p=1;p<=total;p++){doc.setPage(p);doc.setFont('helvetica','normal');doc.setFontSize(7);doc.setTextColor(120,120,120);doc.text(`Página ${p} de ${total}`,200,291,{align:'right'});}
-  return doc;
-}
-
 function ProblemasProducaoView({vehicles,loggedInUser,isMaster}){
   const{data:base,loading:baseLoad}=useFirestore('leadTimeBase');
   const{data:problemas,loading:probLoad}=useFirestore('problemasProducao');
@@ -10404,10 +10293,10 @@ function ProblemasProducaoView({vehicles,loggedInUser,isMaster}){
     base.forEach(d=>(d.carros||[]).forEach(c=>{mapa[String(c.os)]={...c,os:String(c.os)};}));
     vehicles.forEach(v=>{
       const os=String(v.os).trim();if(!os||!v.dataEntrada)return;
-      const novo={os,modelo:v.modelo,fab:v.fabricante,e:v.dataEntrada,a:v.dataAT||null,d:v.dataDesmontagem||null,q:v.dataQA||null,s:v.dataEntrega||null,k:dataKitVidroMs(v),etapa:v.etapa,loc:v.localizacao,linha:v.linhaProducao,veic:true};
+      const novo={os,modelo:v.modelo,fab:v.fabricante,e:v.dataEntrada,a:v.dataAT||null,d:v.dataDesmontagem||null,q:v.dataQA||null,s:v.dataEntrega||null,k:dataKitVidroMs(v),o:dataOpacoMs(v),etapa:v.etapa,loc:v.localizacao,linha:v.linhaProducao,veic:true};
       const ant=mapa[os]||{};
       mapa[os]={...ant,...novo,
-        a:novo.a||ant.a||null,d:novo.d||ant.d||null,q:novo.q||ant.q||null,s:novo.s||ant.s||null,k:novo.k||ant.k||null};
+        a:novo.a||ant.a||null,d:novo.d||ant.d||null,q:novo.q||ant.q||null,s:novo.s||ant.s||null,k:novo.k||ant.k||null,o:novo.o||ant.o||null};
     });
     return{registros:Object.values(mapa),mapaReg:mapa};
   },[base,vehicles]);
@@ -10510,23 +10399,39 @@ function ProblemasProducaoView({vehicles,loggedInUser,isMaster}){
       if(!ini||!fim||fim<=ini)return 0;
       return diasUniao(probs.map(p=>{const a=isoParaMs(p.inicio);if(!a)return[0,0];const b=p.fim?isoParaMs(p.fim):agora;return[Math.max(a,ini),Math.min(b,fim)];}));
     };
-    const todos=[];
+       const todos=[];
+    const iniMedMs=isoParaMs(INICIO_MEDICAO_PARADAS);
+    const keyIniMed=INICIO_MEDICAO_PARADAS.slice(0,7);
+    // Desmontagem → chegada do Opaco (média real e sem paradas) nas OS do mês que têm a data
+    const opacoInfo=(m)=>{
+      const cs=m.lista.filter(c=>c.o&&c.d&&c.o>=c.d);
+      if(!cs.length)return null;
+      const semMed=m.key<keyIniMed;
+      const real=mediaArr(cs.map(c=>(c.o-c.d)/DIA_MS));
+      const sim=mediaArr(cs.map(c=>{
+        const r=(c.o-c.d)/DIA_MS;
+        if(semMed)return r;
+        return Math.max(0,r-paradaNaJanela((problemasPorOS[c.os]||[]).filter(p=>p.area==='desmontagem_qa'),c.d,c.o));
+      }));
+      return{n:cs.length,tot:m.lista.length,real,sim};
+    };
     const out=meses.map(m=>{
+      const semMed=m.key<keyIniMed; // mês anterior ao início do lançamento de paradas: só real
       const lista=m.lista.map(c=>{
         const real=(c.s-c.e)/DIA_MS;
-        const pt=reducoes(c).pt;
-        const x={os:c.os,modelo:c.modelo,mes:m.label,real,pt,sim:real-pt};
-        todos.push(x);return x;
+        const pt=semMed?0:reducoes(c).pt;
+        const x={os:c.os,modelo:c.modelo,mes:m.label,real,pt,sim:real-pt,e:c.e};
+        if(!semMed)todos.push(x);return x;
       });
-      const seg=m.stacked?[0,1,2,3].map(i=>mediaArr(m.comp.map(c=>{
-        const[a,b]=janelaEtapa(c,i);
-        return duracaoEtapa(c,i)-reducoes(c).reds[i];
-      }))):null;
+      const seg=m.stacked?(semMed?m.seg:[0,1,2,3].map(i=>mediaArr(m.comp.map(c=>duracaoEtapa(c,i)-reducoes(c).reds[i])))):null;
       const ref=m.stacked?m.seg.reduce((acc,v)=>acc+(v||0),0):m.tot;
-      return{...m,vidro:vidroSim(m),segReal:m.seg,tot:lista.length?mediaArr(lista.map(x=>x.sim)):null,seg,ref:lista.length?ref:null,lt:{n:lista.length,real:mediaArr(lista.map(x=>x.real)),sim:mediaArr(lista.map(x=>x.sim)),comParada:lista.filter(x=>x.pt>0).length}};
+      const op=opacoInfo(m);
+      return{...m,semMedicao:semMed,vidro:semMed?vidroReal(m):vidroSim(m),opaco:op?{n:op.n,tot:op.tot,real:op.real,sim:op.sim,dias:op.sim}:null,segReal:m.seg,tot:lista.length?mediaArr(lista.map(x=>x.sim)):null,seg,ref:(semMed||!lista.length)?null:ref,lt:{n:lista.length,real:mediaArr(lista.map(x=>x.real)),sim:mediaArr(lista.map(x=>x.sim)),comParada:lista.filter(x=>x.pt>0).length}};
     });
     const realMed=mediaArr(todos.map(x=>x.real)),simMed=mediaArr(todos.map(x=>x.sim));
-    return{mesesSim:out,mesesReal:meses.map(m=>({...m,vidro:vidroReal(m)})),resumoSim:{n:todos.length,realMed,simMed,perdidos:realMed!==null?realMed-simMed:null,pct:realMed?(realMed-simMed)/realMed*100:null,comParada:todos.filter(x=>x.pt>0).length,todos}};
+    const t100=todos.filter(x=>x.e&&x.e>=iniMedMs); // OS que entraram DEPOIS do início da medição (100% medidas)
+    const real100=mediaArr(t100.map(x=>x.real)),sim100=mediaArr(t100.map(x=>x.sim));
+    return{mesesSim:out,mesesReal:meses.map(m=>{const op=opacoInfo(m);return{...m,vidro:vidroReal(m),opaco:op?{n:op.n,tot:op.tot,real:op.real,sim:op.sim,dias:op.real}:null};}),resumoSim:{n:todos.length,realMed,simMed,perdidos:realMed!==null?realMed-simMed:null,pct:realMed?(realMed-simMed)/realMed*100:null,comParada:todos.filter(x=>x.pt>0).length,todos,n100:t100.length,real100,sim100}};
   },[meses,problemasPorOS]);
 
   // Tabela de causas (últimos 6 meses pela data de início do problema)
@@ -10729,8 +10634,9 @@ function ProblemasProducaoView({vehicles,loggedInUser,isMaster}){
               </div>
             </div>
             <div style={{display:'flex',gap:14,flexWrap:'wrap',marginBottom:10}}>
-              {AREAS_PROD.map(a=><span key={a.k} style={{display:'inline-flex',alignItems:'center',gap:6,fontSize:9,fontWeight:700,color:'#374151'}}><span style={{width:11,height:11,background:a.cor,borderRadius:3,display:'inline-block'}}/>{a.curto}</span>)}
-              <span style={{display:'inline-flex',alignItems:'center',gap:6,fontSize:9,fontWeight:700,color:'#374151'}}><span style={{width:11,height:11,background:'#0EA5E9',borderRadius:3,display:'inline-block'}}/>Vidro→QA (dentro de Desmontagem–QA: do dia que o vidro chegou até o QA)</span>
+                            {[{c:AREAS_PROD[0].cor,l:'Chegada → AT'},{c:AREAS_PROD[1].cor,l:'AT → Desmontagem'},{c:AREAS_PROD[2].cor,l:'Desmontagem até o vidro'},{c:'#0EA5E9',l:'Vidro até o QA'},{c:AREAS_PROD[3].cor,l:'QA → Saída'}].map(a=><span key={a.l} style={{display:'inline-flex',alignItems:'center',gap:6,fontSize:9,fontWeight:700,color:'#374151'}}><span style={{width:11,height:11,background:a.c,borderRadius:3,display:'inline-block'}}/>{a.l}</span>)}
+              <span style={{display:'inline-flex',alignItems:'center',gap:6,fontSize:9,fontWeight:700,color:'#374151'}}><span style={{width:14,height:3,background:'#111',display:'inline-block'}}/>"O" = Desmontagem até a chegada do Opaco (dias)</span>
+              <span style={{fontSize:9,fontWeight:600,color:'var(--muted)'}}>Meses sem data do vidro mostram Desmontagem → QA inteira, em vermelho.</span>
 <span style={{display:'inline-flex',alignItems:'center',gap:6,fontSize:9,fontWeight:700,color:'#374151'}}><span style={{width:11,height:11,background:'#1F1F1F',borderRadius:3,display:'inline-block'}}/>Total (sem datas das etapas)</span>
             </div>
             <div style={{display:'flex',gap:3,background:'var(--smoke)',padding:3,borderRadius:10,border:'1px solid var(--border)',width:'fit-content',marginBottom:12,flexWrap:'wrap'}}>
@@ -10747,10 +10653,11 @@ function ProblemasProducaoView({vehicles,loggedInUser,isMaster}){
               <div style={{marginBottom:14}}>
                 <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))',gap:10,marginBottom:10}}>
                   {[
-                    {l:'Lead time real',v:fmt1(resumoSim.realMed)+' d',sub:'média das OS do período'},
+                    {l:'Lead time real',v:fmt1(resumoSim.realMed)+' d',sub:'só OS entregues desde '+new Date(INICIO_MEDICAO_PARADAS+'T00:00:00').toLocaleDateString('pt-BR')},
                     {l:'Sem paradas',v:fmt1(resumoSim.simMed)+' d',sub:'se não houvesse nenhuma parada',red:true},
                     {l:'Perdido em paradas',v:fmt1(resumoSim.perdidos)+' d',sub:resumoSim.pct!==null?Math.round(resumoSim.pct)+'% do lead time real':'—'},
                     {l:"OS's com parada",v:resumoSim.comParada+' de '+resumoSim.n,sub:'tiveram ao menos 1 problema lançado'},
+{l:'100% medidas (entraram após o início)',v:resumoSim.n100?fmt1(resumoSim.sim100)+' d':'—',sub:resumoSim.n100?resumoSim.n100+" OS's · real "+fmt1(resumoSim.real100)+' d':"nenhuma OS entrou e saiu ainda"},
                   ].map((k,i)=>(
                     <div key={i} style={{background:k.red?'var(--red)':'var(--smoke)',color:k.red?'#fff':'var(--ink)',border:k.red?'none':'1.5px solid var(--border)',borderRadius:12,padding:'12px 14px'}}>
                       <p style={{fontSize:22,fontWeight:800,lineHeight:1,margin:0}}>{k.v}</p>
