@@ -9709,34 +9709,39 @@ function diasUniao(intervalos){
 }
 const diasDoProblema=(p,agora)=>{const ini=isoParaMs(p.inicio);if(!ini)return 0;const fim=p.fim?isoParaMs(p.fim):agora;return Math.max(0,(fim-ini)/DIA_MS);};
 
-// ── Gráfico de lead time (SVG, clicável) ──
+// ── Gráfico de lead time (SVG, clicável) — 4 etapas empilhadas ──
 function LeadTimeChart({meses,onSegmento,onMes}){
-  const W=Math.max(640,meses.length*66+60),H=340,pl=40,pr=22,pt=36,pb=66;
-  const ch=H-pt-pb,cw=W-pl-pr,slot=cw/meses.length,bw=Math.min(slot*0.64,46);
-  // altura mínima por segmento: garante que TODO valor (inclusive o azul) cabe escrito dentro
-  const altSeg=(m,tv)=>m.seg.map((v,si)=>{const val=v||0;if(val<=0)return 0;const h=Math.max(ch*val/tv,15);return(si===2&&m.vidro)?Math.max(h,30):h;});
+  const W=Math.max(640,meses.length*66+60),H=380,pl=40,pr=22,pt=46,pb=58;
+  const ch=H-pt-pb,cw=W-pl-pr,slot=cw/meses.length,bw=Math.min(slot*0.78,52);
   const totais=meses.map(m=>m.stacked?m.seg.reduce((a,b)=>a+(b||0),0):(m.tot||0));
-  let topV=Math.max(20,Math.ceil(Math.max(...totais,...meses.map(m=>m.ref||0),1)/20)*20);
-  while(topV<1000&&meses.some(m=>m.stacked&&altSeg(m,topV).reduce((a,b)=>a+b,0)>ch-16))topV+=20;
+  const topV=Math.max(20,Math.ceil(Math.max(...totais,...meses.map(m=>m.ref||0),1)/20)*20);
   const y=v=>pt+ch-(v/topV)*ch;
   const passo=topV>200?50:20;
   const ticks=[];for(let t=0;t<=topV;t+=passo)ticks.push(t);
+  // legenda centralizada no topo
+  const leg=AREAS_PROD.map(a=>({c:a.cor,l:a.curto,w:a.curto.length*6.2+24}));
+  const legTot=leg.reduce((a,i)=>a+i.w,0);
+  let lx=(W-legTot)/2;
   return(
     <div style={{overflowX:'auto'}}>
       <svg viewBox={`0 0 ${W} ${H}`} style={{width:'100%',minWidth:W,height:'auto',display:'block',fontFamily:'Plus Jakarta Sans,sans-serif'}}>
+        {leg.map(i=>{const x=lx;lx+=i.w;return(
+          <g key={i.l}>
+            <rect x={x} y={9} width={11} height={11} fill={i.c}/>
+            <text x={x+16} y={19} fontSize="12" fontWeight="600" fill="#374151">{i.l}</text>
+          </g>
+        );})}
         {ticks.map(t=>(
           <g key={t}>
             <line x1={pl} x2={W-pr} y1={y(t)} y2={y(t)} stroke="#E5E7EB" strokeDasharray={t===0?'':'3 3'}/>
-            <text x={pl-8} y={y(t)+4} textAnchor="end" fontSize="11" fontWeight="600" fill="#6B7280">{t}</text>
+            <text x={pl-8} y={y(t)+4} textAnchor="end" fontSize="12" fontWeight="500" fill="#6B7280">{t}</text>
           </g>
         ))}
         {meses.map((m,i)=>{
           const cx=pl+slot*i+slot/2,x=cx-bw/2;
           let base=y(0);
-          const hs=m.stacked?altSeg(m,topV):null;
           return(
             <g key={m.key}>
-              {m.lista.length===0&&<text x={cx} y={y(0)-6} textAnchor="middle" fontSize="9" fill="#9A9189">sem dados</text>}
               {m.ref!=null&&m.lista.length>0&&(
                 <g>
                   <line x1={x-3} x2={x+bw+3} y1={y(m.ref)} y2={y(m.ref)} stroke="#DC1F1F" strokeWidth="2" strokeDasharray="4 3"/>
@@ -9745,54 +9750,29 @@ function LeadTimeChart({meses,onSegmento,onMes}){
               )}
               {m.lista.length>0&&!m.stacked&&(
                 <g onClick={()=>onMes(m)} style={{cursor:'pointer'}} opacity={m.semMedicao?0.55:1}>
-                  <rect x={x} y={y(m.tot)} width={bw} height={Math.max(y(0)-y(m.tot),1)} fill="#1F1F1F" rx="3"/>
-                  <text x={cx} y={y(m.tot)-7} textAnchor="middle" fontSize="12" fontWeight="800" fill="#111">{Math.round(m.tot)}</text>
+                  <rect x={x} y={y(m.tot)} width={bw} height={Math.max(y(0)-y(m.tot),1)} fill="#1F1F1F"/>
+                  <text x={cx} y={y(m.tot)-8} textAnchor="middle" fontSize="14" fontWeight="800" fill="#111">{Math.round(m.tot)}</text>
                 </g>
               )}
               {m.stacked&&(
                 <g opacity={m.semMedicao?0.55:1}>
                   {m.seg.map((v,si)=>{
-                    const val=v||0;const h=hs[si];const y0=base-h;base=y0;
+                    const val=v||0;const h=Math.max(y(0)-y(val),0);const y0=base-h;base=y0;
                     if(h<=0)return null;
                     return(
                       <g key={si} onClick={()=>onSegmento(m,si)} style={{cursor:'pointer'}}>
-                        {si===2&&m.vidro?(()=>{
-                          let hA=Math.max(h*m.vidro.share,15);let hB=h-hA;if(hB<15){hB=15;hA=h-15;}
-                          const vA=val*m.vidro.share,vB=val-vA;
-                          return(
-                            <>
-                              <rect x={x} y={y0+hB} width={bw} height={hA} fill={AREAS_PROD[2].cor} stroke="#fff" strokeWidth="1"><title>{'Desmontagem até o vidro: '+fmt1(vA)+' d (média de '+m.vidro.n+' de '+m.vidro.tot+' OS com data do vidro)'}</title></rect>
-                              <rect x={x} y={y0} width={bw} height={hB} fill="#0EA5E9" stroke="#fff" strokeWidth="1"><title>{'Vidro até o QA: '+fmt1(vB)+' d (média de '+m.vidro.n+' de '+m.vidro.tot+' OS com data do vidro)'}</title></rect>
-                              <text x={cx} y={y0+hB+hA/2+4} textAnchor="middle" fontSize="10" fontWeight="700" fill="#fff">{fmt1(vA)}</text>
-                              <text x={cx} y={y0+hB/2+4} textAnchor="middle" fontSize="10" fontWeight="700" fill="#fff">{fmt1(vB)}</text>
-                            </>
-                          );
-                        })():(
-                          <>
-                            <rect x={x} y={y0} width={bw} height={h} fill={AREAS_PROD[si].cor} stroke="#fff" strokeWidth="1"/>
-                            <text x={cx} y={y0+h/2+4} textAnchor="middle" fontSize="10" fontWeight="700" fill={AREAS_PROD[si].txt}>{fmt1(val)}</text>
-                          </>
-                        )}
-                        {si===2&&m.opaco&&m.opaco.dias!=null&&(()=>{
-                          const yo=Math.min(y0+h,Math.max(y0,y0+h-(m.opaco.dias/topV)*ch));
-                          return(
-                            <g>
-                              <line x1={x-2} x2={x+bw+3} y1={yo} y2={yo} stroke="#111" strokeWidth="2"/>
-                              <text x={x+bw+5} y={yo+3} fontSize="8.5" fontWeight="800" fill="#111">O {Math.round(m.opaco.dias)}</text>
-                              <title>{'Desmontagem até a chegada do Opaco: '+fmt1(m.opaco.dias)+' d (média de '+m.opaco.n+' de '+m.opaco.tot+' OS com data do opaco)'}</title>
-                            </g>
-                          );
-                        })()}
+                        <rect x={x} y={y0} width={bw} height={h} fill={AREAS_PROD[si].cor}/>
+                        {h>=8&&<text x={cx} y={y0+h/2+(h>=14?4:3)} textAnchor="middle" fontSize={h>=14?11:8} fontWeight="500" fill={AREAS_PROD[si].txt}>{fmt1(val)}</text>}
                       </g>
                     );
                   })}
-                  <text x={cx} y={base-7} textAnchor="middle" fontSize="12" fontWeight="800" fill="#111">{Math.round(m.seg.reduce((a,v)=>a+(v||0),0))}</text>
+                  <text x={cx} y={base-8} textAnchor="middle" fontSize="14" fontWeight="800" fill="#111">{Math.round(m.seg.reduce((a,v)=>a+(v||0),0))}</text>
                 </g>
               )}
               <g onClick={()=>onMes(m)} style={{cursor:'pointer'}}>
-                <text transform={`translate(${cx+4},${H-pb+14}) rotate(-40)`} textAnchor="end" fontSize="11" fontWeight="600" fill="#374151">{m.label}</text>
-                {m.semMedicao&&m.lista.length>0&&<text x={cx} y={H-17} textAnchor="middle" fontSize="7" fontWeight="800" fill="#B45309">sem medição</text>}
-                <text x={cx} y={H-6} textAnchor="middle" fontSize="8" fontWeight="700" fill="#9A9189">{m.lista.length} OS</text>
+                <text x={cx} y={H-pb+18} textAnchor="middle" fontSize="12" fontWeight="500" fill="#374151">{m.label}</text>
+                <text x={cx} y={H-pb+33} textAnchor="middle" fontSize="12" fontWeight="500" fill="#374151">{m.lista.length} OS</text>
+                {m.semMedicao&&m.lista.length>0&&<text x={cx} y={H-pb+46} textAnchor="middle" fontSize="7" fontWeight="800" fill="#B45309">sem medição</text>}
               </g>
             </g>
           );
@@ -9801,7 +9781,6 @@ function LeadTimeChart({meses,onSegmento,onMes}){
     </div>
   );
 }
-
 // ── Peças visuais reutilizáveis ───────────────────────────────────────────
 function FotosMini({fotos,onFoto}){
   if(!fotos||!fotos.length)return null;
@@ -10727,9 +10706,7 @@ function ProblemasProducaoView({vehicles,loggedInUser,isMaster}){
               </div>
             </div>
             <div style={{display:'flex',gap:14,flexWrap:'wrap',marginBottom:10}}>
-                            {[{c:AREAS_PROD[0].cor,l:'Chegada → AT'},{c:AREAS_PROD[1].cor,l:'AT → Desmontagem'},{c:AREAS_PROD[2].cor,l:'Desmontagem até o vidro'},{c:'#0EA5E9',l:'Vidro até o QA'},{c:AREAS_PROD[3].cor,l:'QA → Saída'}].map(a=><span key={a.l} style={{display:'inline-flex',alignItems:'center',gap:6,fontSize:9,fontWeight:700,color:'#374151'}}><span style={{width:11,height:11,background:a.c,borderRadius:3,display:'inline-block'}}/>{a.l}</span>)}
-              <span style={{display:'inline-flex',alignItems:'center',gap:6,fontSize:9,fontWeight:700,color:'#374151'}}><span style={{width:14,height:3,background:'#111',display:'inline-block'}}/>"O" = Desmontagem até a chegada do Opaco (dias)</span>
-              <span style={{fontSize:9,fontWeight:600,color:'var(--muted)'}}>Meses sem data do vidro mostram Desmontagem → QA inteira, em vermelho.</span>
+                           
 <span style={{display:'inline-flex',alignItems:'center',gap:6,fontSize:9,fontWeight:700,color:'#374151'}}><span style={{width:11,height:11,background:'#1F1F1F',borderRadius:3,display:'inline-block'}}/>Total (sem datas das etapas)</span>
             </div>
             <div style={{display:'flex',gap:3,background:'var(--smoke)',padding:3,borderRadius:10,border:'1px solid var(--border)',width:'fit-content',marginBottom:12,flexWrap:'wrap'}}>
